@@ -12,9 +12,12 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:background="#C5E5FA"
-        tools:context=".MainActivity">
+        tools:context=".MainActivity"
+        tools:layout_editor_absoluteX="47dp"
+        tools:layout_editor_absoluteY="43dp">
 
         <TextView
+            android:id="@+id/textView3"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:fontFamily="courier"
@@ -27,7 +30,7 @@
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent"
-            app:layout_constraintVertical_bias="0.224" />
+            app:layout_constraintVertical_bias="0.323" />
 
         <TextView
             android:id="@+id/textView"
@@ -40,26 +43,50 @@
             android:textStyle="bold"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintHorizontal_bias="0.497"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent"
-            app:layout_constraintVertical_bias="0.16" />
+            app:layout_constraintVertical_bias="0.258" />
+
+        <Button
+            android:id="@+id/btn_mulai"
+            android:layout_width="177dp"
+            android:layout_height="100dp"
+            android:fontFamily="courier"
+            android:text="@string/start"
+            android:textSize="30sp"
+            android:textStyle="bold"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toTopOf="parent" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="courier"
+            android:text="@string/_18324002_amp_18324004"
+            android:textSize="13sp"
+            android:textStyle="bold|italic"
+            tools:layout_editor_absoluteX="131dp"
+            tools:layout_editor_absoluteY="147dp" />
 
 
     </androidx.constraintlayout.widget.ConstraintLayout>
 
+    <!-- Teks Hasil Angka Sederhana -->
     <TextView
+        android:id="@+id/text_hasil"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:fontFamily="courier"
-        android:text="@string/_18324002_amp_18324004"
-        android:textSize="13sp"
-        android:textStyle="bold|italic"
-        app:layout_constraintBottom_toBottomOf="parent"
+        android:textAlignment="center"
+        android:textSize="24sp"
+        android:textStyle="bold"
         app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintHorizontal_bias="0.498"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintVertical_bias="0.109" />
+        app:layout_constraintVertical_chainStyle="packed" />
 
+    <!-- Tombol Statis Pemicu -->
 
 </androidx.constraintlayout.widget.ConstraintLayout>
