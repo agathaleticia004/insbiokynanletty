@@ -21,14 +21,13 @@
             android:text="@string/heart_and_respiratory_rate_n_measurement"
             android:textAlignment="center"
             android:textColor="#131199"
-            android:textSize="17sp"
+            android:textSize="16sp"
             android:textStyle="bold"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toEndOf="parent"
-            app:layout_constraintHorizontal_bias="0.496"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent"
-            app:layout_constraintVertical_bias="0.227" />
+            app:layout_constraintVertical_bias="0.224" />
 
         <TextView
             android:id="@+id/textView"
@@ -37,7 +36,7 @@
             android:fontFamily="courier"
             android:text="@string/h_amp_r_rateget"
             android:textColor="#131199"
-            android:textSize="35sp"
+            android:textSize="34sp"
             android:textStyle="bold"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toEndOf="parent"
