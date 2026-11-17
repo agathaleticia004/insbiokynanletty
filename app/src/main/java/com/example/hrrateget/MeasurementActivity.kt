@@ -1,8 +1,8 @@
 package com.example.hrrateget
 
+import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
-import android.content.Context
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -28,6 +28,11 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
     private lateinit var sensorManager: SensorManager
     private var accelerometer: Sensor? = null
     private var isRecording = false
+
+    // Variabel stempel waktu awal & isolasi nilai per sumbu
+    private var startTimestampNs: Long = 0L
+    private var latestHeartZ: Float = 0f
+    private var latestRespY: Float = 0f
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -63,6 +68,9 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         }
         btnReset.setOnClickListener {
             hentikanPerekamanSensor(selesai = false)
+            startTimestampNs = 0L
+            latestHeartZ = 0f
+            latestRespY = 0f
             tvStatus.text = getString(R.string.status_siap)
             tvHasilBpm.text = getString(R.string.nilai_awal)
             tvHasilRpm.text = getString(R.string.nilai_awal)
@@ -71,6 +79,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
     private fun mulaiPerekamanSensor() {
         accelerometer?.let { sensor ->
+            startTimestampNs = 0L
             isRecording = true
             sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)
 
@@ -105,20 +114,36 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         if (!isRecording || event == null) return
 
         if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
-            val ax = event.values[0] // Sumbu X
-            val ay = event.values[1] // Sumbu Y
-            val az = event.values[2] // Sumbu Z
-            val timestampNs = event.timestamp
+            // Menghitung waktu relatif (detik) sejak sampel pertama masuk
+            if (startTimestampNs == 0L) {
+                startTimestampNs = event.timestamp
+            }
+            val elapsedSec = (event.timestamp - startTimestampNs) / 1_000_000_000.0
 
-            Log.d(
-                "ACCEL_MEMS",
-                "t=$timestampNs | X=${"%.3f".format(ax)}, Y=${"%.3f".format(ay)}, Z=${"%.3f".format(az)}"
-            )
+            // Pemisahan larik data sensor secara eksplisit (sumbu X diabaikan)
+            val rawZ = event.values[2] // Sumbu Z: getaran dorso-ventral jantung
+            val rawY = event.values[1] // Sumbu Y: perubahan sudut kemiringan rongga dada
+
+            aliranSinyalJantungZ(rawZ, elapsedSec)
+            aliranSinyalNapasY(rawY, elapsedSec)
         }
+    }
+
+    private fun aliranSinyalJantungZ(az: Float, waktuDetik: Double) {
+        latestHeartZ = az
+        Log.d("STREAM_HEART_Z", "t=${"%.3f".format(waktuDetik)}s | Z=${"%.4f".format(az)}")
+        // Langkah 4: Data Z akan dimasukkan ke buffer deret waktu jantung di sini
+    }
+
+    private fun aliranSinyalNapasY(ay: Float, waktuDetik: Double) {
+        latestRespY = ay
+        Log.d("STREAM_RESP_Y", "t=${"%.3f".format(waktuDetik)}s | Y=${"%.4f".format(ay)}")
+        // Langkah 4: Data Y akan dimasukkan ke buffer deret waktu respirasi di sini
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
     }
+
     override fun onPause() {
         super.onPause()
         if (isRecording) {
