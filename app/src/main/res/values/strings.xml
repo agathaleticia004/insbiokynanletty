@@ -1,8 +1,20 @@
 <resources>
-    <string name="app_name">H&amp;RRateGet</string>
+    <string name="app_name">H&amp;R RateGet</string>
     <string name="_18324004_dan_18324002">18324004 dan 18324002</string>
     <string name="_18324002_amp_18324004"><![CDATA[18324002 & 18324004]]></string>
     <string name="h_amp_r_rateget"><![CDATA[H&R RateGet]]></string>
-    <string name="heart_and_respiratory_rate_n_measurement">Heart and Respiratory Rate \n Measurement</string>
+    <string name="heart_and_respiratory_rate_n_measurement">Heart and Respiratory\nRate Measurement</string>
     <string name="start">Start</string>
+        <string name="instruksi_ukur">Posisikan tubuh agar berbaring\ntelentang,
+            lalu letakkan ponsel\nmendatar di atas dada.</string>
+        <string name="status_siap"> Status :\nSiap merekam!</string>
+        <string name="status_merekam">Status : \nSedang merekam&#8230;</string>
+        <string name="status_selesai">Status : \nPengukuran selesai!</string>
+        <string name="label_hr">HEART RATE (BPM)</string>
+        <string name="label_rr">RESPIRATORY RATE (RPM)</string>
+        <string name="nilai_awal">--</string>
+        <string name="btn_rekam">Mulai rekam</string>
+        <string name="btn_stop">Stop</string>
+        <string name="btn_reset">Reset</string>
 </resources>
+

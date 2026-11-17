@@ -13,8 +13,8 @@
         android:layout_height="match_parent"
         android:background="#C5E5FA"
         tools:context=".MainActivity"
-        tools:layout_editor_absoluteX="47dp"
-        tools:layout_editor_absoluteY="43dp">
+        tools:layout_editor_absoluteX="0dp"
+        tools:layout_editor_absoluteY="25dp">
 
         <TextView
             android:id="@+id/textView3"
@@ -24,13 +24,14 @@
             android:text="@string/heart_and_respiratory_rate_n_measurement"
             android:textAlignment="center"
             android:textColor="#131199"
-            android:textSize="16sp"
+            android:textSize="20sp"
             android:textStyle="bold"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintHorizontal_bias="0.493"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent"
-            app:layout_constraintVertical_bias="0.353" />
+            app:layout_constraintVertical_bias="0.436" />
 
         <TextView
             android:id="@+id/textView"
@@ -39,28 +40,31 @@
             android:fontFamily="courier"
             android:text="@string/h_amp_r_rateget"
             android:textColor="#131199"
-            android:textSize="34sp"
+            android:textSize="40sp"
             android:textStyle="bold"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toEndOf="parent"
-            app:layout_constraintHorizontal_bias="0.497"
+            app:layout_constraintHorizontal_bias="0.512"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent"
-            app:layout_constraintVertical_bias="0.288" />
+            app:layout_constraintVertical_bias="0.353" />
 
         <Button
             android:id="@+id/btn_mulai"
-            android:layout_width="177dp"
-            android:layout_height="100dp"
+            android:layout_width="195dp"
+            android:layout_height="90dp"
+            android:backgroundTint="#5679BA"
             android:fontFamily="courier"
             android:text="@string/start"
-            android:textSize="30sp"
+            android:textColor="#FBFCD2"
+            android:textSize="38sp"
             android:textStyle="bold"
+            app:cornerRadius="7dp"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent"
-            app:layout_constraintVertical_bias="0.567" />
+            app:layout_constraintVertical_bias="0.586" />
 
         <TextView
             android:id="@+id/textView4"
@@ -68,18 +72,18 @@
             android:layout_height="wrap_content"
             android:fontFamily="courier"
             android:text="@string/_18324002_amp_18324004"
-            android:textSize="13sp"
+            android:textSize="18sp"
             android:textStyle="bold|italic"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintHorizontal_bias="0.496"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent"
-            app:layout_constraintVertical_bias="0.24" />
+            app:layout_constraintVertical_bias="0.285" />
 
 
     </androidx.constraintlayout.widget.ConstraintLayout>
 
-    <!-- Teks Hasil Angka Sederhana -->
     <TextView
         android:id="@+id/text_hasil"
         android:layout_width="wrap_content"
@@ -91,7 +95,5 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent"
         app:layout_constraintVertical_chainStyle="packed" />
-
-    <!-- Tombol Statis Pemicu -->
 
 </androidx.constraintlayout.widget.ConstraintLayout>
