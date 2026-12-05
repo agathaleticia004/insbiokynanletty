@@ -5,8 +5,8 @@
     android:id="@+id/main"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:padding="24dp"
     android:background="#C5E5FA"
+    android:padding="24dp"
     tools:context=".MeasurementActivity">
 
     <TextView
@@ -28,6 +28,7 @@
 
     <TextView
         android:id="@+id/tv_status"
+        android:paddingHorizontal="16dp"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:fontFamily="courier"
@@ -43,69 +44,62 @@
         app:layout_constraintTop_toTopOf="parent"
         app:layout_constraintVertical_bias="0.271" />
 
-    <TextView
-        android:id="@+id/tv_label_hr"
-        android:layout_width="wrap_content"
+    <LinearLayout
+        android:id="@+id/layout_hasil_vital"
+        android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:fontFamily="courier"
-        android:text="@string/label_hr"
-        android:textAlignment="center"
-        android:textSize="15sp"
-        android:textStyle="bold"
+        android:gravity="center"
+        android:orientation="vertical"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintHorizontal_bias="0.497"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintVertical_bias="0.346" />
+        app:layout_constraintVertical_bias="0.45">
 
-    <TextView
-        android:id="@+id/tv_hasil_bpm"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:fontFamily="monospace"
-        android:text="@string/nilai_awal"
-        android:textAlignment="center"
-        android:textColor="#131199"
-        android:textSize="44sp"
-        android:textStyle="bold"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintHorizontal_bias="0.498"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintVertical_bias="0.41" />
+        <TextView
+            android:id="@+id/tv_label_hr"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="courier"
+            android:text="@string/label_hr"
+            android:textAlignment="center"
+            android:textSize="15sp"
+            android:textStyle="bold" />
 
-    <TextView
-        android:id="@+id/tv_label_rr"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:fontFamily="courier"
-        android:text="@string/label_rr"
-        android:textAlignment="center"
-        android:textSize="15sp"
-        android:textStyle="bold"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintVertical_bias="0.484" />
+        <TextView
+            android:id="@+id/tv_hasil_bpm"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:text="@string/nilai_awal"
+            android:textAlignment="center"
+            android:textColor="#131199"
+            android:textSize="44sp"
+            android:textStyle="bold" />
 
-    <TextView
-        android:id="@+id/tv_hasil_rpm"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:fontFamily="monospace"
-        android:text="@string/nilai_awal"
-        android:textAlignment="center"
-        android:textColor="#131199"
-        android:textSize="44sp"
-        android:textStyle="bold"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintVertical_bias="0.556" />
+        <TextView
+            android:id="@+id/tv_label_rr"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:fontFamily="courier"
+            android:text="@string/label_rr"
+            android:textAlignment="center"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tv_hasil_rpm"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:text="@string/nilai_awal"
+            android:textAlignment="center"
+            android:textColor="#131199"
+            android:textSize="44sp"
+            android:textStyle="bold" />
+
+    </LinearLayout>
 
     <Button
         android:id="@+id/btn_rekam"
