@@ -1,18 +1,19 @@
 package com.example.hrrateget
 
 import android.content.res.ColorStateList
-import androidx.core.graphics.toColorInt
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Bundle
 import android.util.Log
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.graphics.toColorInt
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
@@ -28,12 +29,10 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
     private var accelerometer: Sensor? = null
     private var isRecording = false
 
-    // Variabel stempel waktu awal & isolasi nilai per sumbu
     private var startTimestampNs: Long = 0L
     private var latestHeartZ: Float = 0f
     private var latestRespY: Float = 0f
 
-    // Modul DSP (Buffer deret waktu, Filter Butterworth 0.5 Hz, Deteksi Puncak AO & Turunan)
     private val signalProcessor = SignalProcessor(maxSamples = 750)
     private var lastUpdateSec: Double = 0.0
 
@@ -46,12 +45,14 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             v.setPadding(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom)
             insets
         }
+
         tvStatus = findViewById(R.id.tv_status)
         tvHasilBpm = findViewById(R.id.tv_hasil_bpm)
         tvHasilRpm = findViewById(R.id.tv_hasil_rpm)
         btnRekam = findViewById(R.id.btn_rekam)
         btnStop = findViewById(R.id.btn_stop)
         btnReset = findViewById(R.id.btn_reset)
+
         sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
         accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
 
@@ -63,6 +64,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             ).show()
             btnRekam.isEnabled = false
         }
+
         btnRekam.setOnClickListener {
             mulaiPerekamanSensor()
         }
@@ -77,13 +79,16 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             latestHeartZ = 0f
             latestRespY = 0f
             tvStatus.text = getString(R.string.status_siap)
+            tvStatus.setTextColor("#131199".toColorInt())
             tvHasilBpm.text = getString(R.string.nilai_awal)
+            tvHasilBpm.setTextColor("#131199".toColorInt())
             tvHasilRpm.text = getString(R.string.nilai_awal)
         }
     }
 
     private fun mulaiPerekamanSensor() {
         accelerometer?.let { sensor ->
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             signalProcessor.clear()
             startTimestampNs = 0L
             lastUpdateSec = 0.0
@@ -91,8 +96,11 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)
 
             tvStatus.text = getString(R.string.status_merekam)
+            tvStatus.setTextColor("#131199".toColorInt())
             tvHasilBpm.text = getString(R.string.nilai_awal)
+            tvHasilBpm.setTextColor("#131199".toColorInt())
             tvHasilRpm.text = getString(R.string.nilai_awal)
+
             btnRekam.isEnabled = false
             btnStop.isEnabled = true
             btnStop.backgroundTintList = ColorStateList.valueOf("#C7164B".toColorInt())
@@ -102,6 +110,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun hentikanPerekamanSensor(selesai: Boolean) {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (isRecording) {
             sensorManager.unregisterListener(this)
             isRecording = false
@@ -109,11 +118,11 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
         if (selesai) {
             tvStatus.text = getString(R.string.status_selesai)
+            tvStatus.setTextColor("#131199".toColorInt())
             perbaruiTampilanVital(isFinal = true)
         }
         btnRekam.isEnabled = true
 
-        // Mengembalikan tampilan tombol Stop setelah dipencet
         btnStop.isEnabled = false
         btnStop.backgroundTintList = ColorStateList.valueOf("#8FA8CE".toColorInt())
         btnStop.setTextColor("#FFFFFF".toColorInt())
@@ -124,24 +133,21 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         if (!isRecording || event == null) return
 
         if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
-            // Menghitung waktu relatif (detik) sejak sampel pertama masuk
             if (startTimestampNs == 0L) {
                 startTimestampNs = event.timestamp
             }
             val elapsedSec = (event.timestamp - startTimestampNs) / 1_000_000_000.0
 
-            // Pemisahan larik data sensor secara eksplisit (sumbu X diabaikan)
-            val rawZ = event.values[2] // Sumbu Z: getaran dorso-ventral jantung
-            val rawY = event.values[1] // Sumbu Y: perubahan sudut kemiringan rongga dada
+            val rawZ = event.values[2]
+            val rawY = event.values[1]
 
             aliranSinyalJantungZ(rawZ, elapsedSec)
             aliranSinyalNapasY(rawY, elapsedSec)
 
-            // Masukkan kedua sumbu ke buffer deret waktu
             signalProcessor.addSample(elapsedSec, rawZ, rawY)
 
-            // Perbarui pembacaan BPM & RPM di layar setiap 2 detik setelah minimal 5 detik data terkumpul
-            if (elapsedSec >= 5.0 && (elapsedSec - lastUpdateSec) >= 2.0) {
+            // Pembaruan display setiap 1.0 detik setelah window awal 5.0 detik terpenuhi
+            if (elapsedSec >= 5.0 && (elapsedSec - lastUpdateSec) >= 1.0) {
                 lastUpdateSec = elapsedSec
                 perbaruiTampilanVital(isFinal = false)
             }
@@ -161,12 +167,48 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
     private fun perbaruiTampilanVital(isFinal: Boolean) {
         val result = signalProcessor.processWindow()
 
-        tvHasilBpm.text = result.bpm?.toString() ?: getString(R.string.nilai_awal)
+        // Indikasi status sinyal sesuai EC13 Klausul 4.2 (overload / low-signal)
+        if (!isFinal) {
+            when (result.quality) {
+                SignalProcessor.SignalQuality.MOTION_ARTIFACT_OVERLOAD -> {
+                    tvStatus.text = getString(R.string.status_artefak)
+                    tvStatus.setTextColor("#C7164B".toColorInt())
+                }
+                SignalProcessor.SignalQuality.LOW_SIGNAL_OR_NO_CONTACT -> {
+                    tvStatus.text = getString(R.string.status_sinyal_lemah)
+                    tvStatus.setTextColor("#B35C00".toColorInt())
+                }
+                else -> {
+                    tvStatus.text = getString(R.string.status_merekam)
+                    tvStatus.setTextColor("#131199".toColorInt())
+                }
+            }
+        }
+
+        // Format BPM sesuai EC13 Klausul 4.2.7 (30 - 200 BPM & clamping out-of-range)
+        val bpmText = when (result.bpmStatus) {
+            SignalProcessor.RateStatus.NORMAL -> result.bpm?.toString() ?: getString(R.string.nilai_awal)
+            SignalProcessor.RateStatus.BELOW_RANGE -> "<30"
+            SignalProcessor.RateStatus.ABOVE_RANGE -> ">200"
+            SignalProcessor.RateStatus.INVALID -> getString(R.string.nilai_awal)
+        }
+        tvHasilBpm.text = bpmText
+
+        // Penanda visual lembut untuk rentang istirahat (60 - 100 BPM)
+        val bpmVal = result.bpm
+        val isAlertBpm = result.bpmStatus == SignalProcessor.RateStatus.BELOW_RANGE ||
+                result.bpmStatus == SignalProcessor.RateStatus.ABOVE_RANGE ||
+                (bpmVal != null && (bpmVal < 60 || bpmVal > 100))
+
+        tvHasilBpm.setTextColor(
+            if (isAlertBpm) "#C7164B".toColorInt() else "#131199".toColorInt()
+        )
+
         tvHasilRpm.text = result.rpm?.toString() ?: getString(R.string.nilai_awal)
 
         Log.d(
             "VITAL_CALC",
-            "Final=$isFinal | Durasi=${"%.1f".format(result.durationSec)}s | BPM=${result.bpm} | RPM=${result.rpm}"
+            "Final=$isFinal | Quality=${result.quality} | Durasi=${"%.1f".format(result.durationSec)}s | BPM=$bpmText | RPM=${result.rpm}"
         )
 
         if (isFinal && result.durationSec < 4.0) {
@@ -186,6 +228,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         if (isRecording) {
             hentikanPerekamanSensor(selesai = false)
             tvStatus.text = getString(R.string.status_siap)
+            tvStatus.setTextColor("#131199".toColorInt())
         }
     }
 }

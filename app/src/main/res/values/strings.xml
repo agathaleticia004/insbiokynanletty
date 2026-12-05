@@ -16,5 +16,7 @@
         <string name="btn_rekam">Mulai rekam</string>
         <string name="btn_stop">Stop</string>
         <string name="btn_reset">Reset</string>
+    <string name="status_artefak">Status :\nGerakan berlebih! Diam sejenak</string>
+    <string name="status_sinyal_lemah">Status :\nSinyal lemah / ponsel belum di dada</string>
 </resources>
 
