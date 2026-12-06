@@ -78,8 +78,6 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
     private lateinit var btnRekam: Button
     private lateinit var btnStop: Button
     private lateinit var btnReset: Button
-    private var rekamDefaultBgTint: ColorStateList? = null
-    private var rekamDefaultTextColors: ColorStateList? = null
 
     private lateinit var sensorManager: SensorManager
     private var accelerometer: Sensor? = null
@@ -169,9 +167,6 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         btnRekam = findViewById(R.id.btn_rekam)
         btnStop = findViewById(R.id.btn_stop)
         btnReset = findViewById(R.id.btn_reset)
-
-        rekamDefaultBgTint = btnRekam.backgroundTintList
-        rekamDefaultTextColors = btnRekam.textColors
 
         perbaruiTampilanBatasAlarm()
 
@@ -522,8 +517,9 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         if (isAlarmSilenced) {
             tvStatus.text = String.format(
                 Locale.US,
-                "%s\n[ALARM SUDAH DI-MUTE]",
-                activeAlarmLabel
+                "%s\n[ALARM DI-MUTE: %ds]",
+                activeAlarmLabel,
+                muteSecondsRemaining
             )
             if (isRecording) {
                 btnStop.text = getString(R.string.btn_stop)

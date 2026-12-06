@@ -135,7 +135,7 @@
             android:layout_height="wrap_content"
             android:layout_marginHorizontal="4dp"
             android:fontFamily="courier"
-            android:text="HR LOW : 50"
+            android:text="HR LOW: 50"
             android:textColor="#131199"
             android:textSize="14sp"
             android:textStyle="bold" />
@@ -182,7 +182,7 @@
             android:layout_height="wrap_content"
             android:layout_marginHorizontal="4dp"
             android:fontFamily="courier"
-            android:text="HR HIGH : 120"
+            android:text="HR HIGH: 120"
             android:textColor="#131199"
             android:textSize="14sp"
             android:textStyle="bold" />
@@ -239,7 +239,7 @@
             android:layout_height="wrap_content"
             android:layout_marginHorizontal="4dp"
             android:fontFamily="courier"
-            android:text="RR LOW : 10"
+            android:text="RR LOW: 10"
             android:textColor="#131199"
             android:textSize="14sp"
             android:textStyle="bold" />
@@ -286,7 +286,7 @@
             android:layout_height="wrap_content"
             android:layout_marginHorizontal="4dp"
             android:fontFamily="courier"
-            android:text="RR HIGH : 25"
+            android:text="RR HIGH: 25"
             android:textColor="#131199"
             android:textSize="14sp"
             android:textStyle="bold" />
