@@ -2,6 +2,7 @@ package com.example.hrrateget
 
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlin.math.tan
@@ -9,9 +10,11 @@ import kotlin.math.tan
 /**
  * Modul DSP (Diselaraskan dengan kriteria Heart Rate Meter ANSI/AAMI EC13):
  * - Circular buffer 15 detik (~750 sampel @ 50 Hz)
- * - Filter IIR Butterworth orde-2 (HPF 0.5 Hz untuk Z, LPF 0.5 Hz untuk Y)
+ * - Filter IIR Butterworth orde-2:
+ *   * Sumbu Z (SCG): Bandpass 0.5 - 15 Hz (HPF 0.5 Hz + LPF 15 Hz)
+ *   * Sumbu Y (Respirasi): LPF 0.5 Hz
  * - Rentang ukur 30 - 200 BPM (dengan deteksi anti-aliasing hingga 300 BPM)
- * - Penolakan noise floor (asystole/no-contact) & deteksi saturasi artefak gerakan
+ * - Deteksi cardiac standstill (80 -> 0 BPM), penolakan noise floor awal, & artefak gerakan
  */
 class SignalProcessor(
     private val maxSamples: Int = 750 // Kapasitas ~15 detik pada laju sampling ~50 Hz
@@ -23,13 +26,13 @@ class SignalProcessor(
         const val ANTI_ALIAS_MAX_BPM = 300
 
         // Ambang noise floor absolut untuk mencegah false-trigger saat ponsel diam di meja (Klausul 4.2.6.1)
-        private const val MIN_SCG_RMS_THRESHOLD = 0.015   // m/s^2 (getaran mikro SCG dada)
-        private const val MIN_RESP_RMS_THRESHOLD = 0.008  // m/s^2 (kemiringan napas)
+        private const val MIN_SCG_RMS_THRESHOLD = 0.015  // m/s^2 (getaran mikro SCG dada)
+        private const val MIN_RESP_RMS_THRESHOLD = 0.008 // m/s^2 (kemiringan napas)
 
         // Batas saturasi / artefak gerakan berlebih (Klausul 4.2 & 4.2.9.1)
-        private const val MAX_SCG_PEAK_OVERLOAD = 2.5     // m/s^2
+        private const val MAX_SCG_PEAK_OVERLOAD = 2.5    // m/s^2
 
-        // Sub-window 8 detik untuk BPM agar step-response < 10 detik (Klausul 4.1.2.1(f))
+        // Sub-window 8 detik untuk BPM agar step-response <= 10 detik (Klausul 4.2.8.4 - 4.2.8.6)
         private const val BPM_SUBWINDOW_SEC = 8.0
     }
 
@@ -42,7 +45,7 @@ class SignalProcessor(
 
     enum class RateStatus {
         NORMAL,
-        BELOW_RANGE, // < 30 BPM
+        BELOW_RANGE, // < 30 BPM (termasuk standstill 0 BPM setelah sinyal terkunci)
         ABOVE_RANGE, // > 200 BPM (terdeteksi 201 - 300 BPM)
         INVALID
     }
@@ -58,6 +61,7 @@ class SignalProcessor(
     private val timeBuffer = ArrayDeque<Double>(maxSamples)
     private val zBuffer = ArrayDeque<Float>(maxSamples)
     private val yBuffer = ArrayDeque<Float>(maxSamples)
+    private var hasLockedHeartSignal = false
 
     fun addSample(timeSec: Double, zValue: Float, yValue: Float) {
         if (timeBuffer.size >= maxSamples) {
@@ -74,6 +78,7 @@ class SignalProcessor(
         timeBuffer.clear()
         zBuffer.clear()
         yBuffer.clear()
+        hasLockedHeartSignal = false
     }
 
     fun sampleCount(): Int = timeBuffer.size
@@ -86,6 +91,7 @@ class SignalProcessor(
     fun processWindow(): VitalResult {
         val n = timeBuffer.size
         val duration = getWindowDuration()
+
         if (n < 50 || duration < 4.0) {
             return VitalResult(
                 bpm = null,
@@ -99,11 +105,17 @@ class SignalProcessor(
         val t = timeBuffer.toDoubleArray()
         val zRaw = DoubleArray(n) { zBuffer[it].toDouble() }
         val yRaw = DoubleArray(n) { yBuffer[it].toDouble() }
-
         val fs = (n - 1) / duration
 
-        // Filter Butterworth orde-2 (fc = 0.5 Hz -> selaras batas bawah 30 BPM = 0.5 Hz)
-        val zFiltered = applyButterworthHighPass(zRaw, fs, cutoffHz = 0.5)
+        // Bandpass Butterworth orde-2 (0.5 - 15 Hz) untuk Z agar meredam puncak ganda S2 & derau tinggi
+        val zHighPassed = applyButterworthHighPass(zRaw, fs, cutoffHz = 0.5)
+        val zFiltered = if (fs > 32.0) {
+            applyButterworthLowPass(zHighPassed, fs, cutoffHz = 15.0)
+        } else {
+            zHighPassed
+        }
+
+        // Low-pass Butterworth orde-2 (0.5 Hz) untuk Y (respirasi)
         val yFiltered = applyButterworthLowPass(yRaw, fs, cutoffHz = 0.5)
 
         // Cek artefak gerakan / saturasi pada 4 detik terakhir
@@ -166,7 +178,6 @@ class SignalProcessor(
             val x0 = x[i]
             val y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
             y[i] = y0
-
             x2 = x1
             x1 = x0
             y2 = y1
@@ -195,7 +206,6 @@ class SignalProcessor(
             val x0 = x[i]
             val y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
             y[i] = y0
-
             x2 = x1
             x1 = x0
             y2 = y1
@@ -207,7 +217,7 @@ class SignalProcessor(
     /**
      * Kalkulasi BPM pada sub-window 8 detik terakhir:
      * - Mendeteksi puncak hingga 300 BPM (IBI >= 0.20 s) untuk mencegah aliasing.
-     * - Menerapkan clamping sesuai EC13 Klausul 4.2.7 (30 - 200 BPM).
+     * - Membedakan kontak awal (INVALID) vs kehilangan detak / standstill (BELOW_RANGE, 0 BPM).
      */
     private fun calculateHeartRateBpm(
         t: DoubleArray,
@@ -229,15 +239,20 @@ class SignalProcessor(
         }
         val rms = sqrt(sumSq / count)
 
-        // Penolakan noise floor (EC13 4.2.6.1: tidak merespons sinyal di bawah batas minimum)
+        // Jika sinyal turun di bawah noise floor:
+        // - Sudah pernah terkunci -> indikasi standstill / bradikardia ekstrem (< 30 BPM)
+        // - Belum pernah terkunci -> ponsel belum menempel di dada
         if (rms < MIN_SCG_RMS_THRESHOLD) {
-            return Triple(null, RateStatus.INVALID, false)
+            return if (hasLockedHeartSignal) {
+                Triple(0, RateStatus.BELOW_RANGE, true)
+            } else {
+                Triple(null, RateStatus.INVALID, false)
+            }
         }
 
         val threshold = maxOf(0.75 * rms, MIN_SCG_RMS_THRESHOLD)
         val peakIndices = mutableListOf<Int>()
-        // 0.20 detik = 300 BPM (mencegah takikardia ekstrem terhitung setengahnya)
-        val minRefractorySec = 60.0 / ANTI_ALIAS_MAX_BPM
+        val minRefractorySec = 60.0 / ANTI_ALIAS_MAX_BPM // 0.20 detik = 300 BPM
 
         for (i in (startIndex + 1) until (zFilt.size - 1)) {
             val isLocalMax = zFilt[i] > zFilt[i - 1] && zFilt[i] >= zFilt[i + 1]
@@ -257,7 +272,7 @@ class SignalProcessor(
         }
 
         if (peakIndices.size < 2) {
-            return Triple(null, RateStatus.BELOW_RANGE, true)
+            return Triple(if (hasLockedHeartSignal) 0 else null, RateStatus.BELOW_RANGE, true)
         }
 
         // Rentang IBI valid: 0.20 s (300 BPM) hingga 2.00 s (30 BPM)
@@ -270,12 +285,12 @@ class SignalProcessor(
         }
 
         if (intervals.isEmpty()) {
-            return Triple(null, RateStatus.BELOW_RANGE, true)
+            return Triple(if (hasLockedHeartSignal) 0 else null, RateStatus.BELOW_RANGE, true)
         }
 
+        hasLockedHeartSignal = true
         val rawBpm = (60.0 / intervals.average()).roundToInt()
 
-        // Kepatuhan EC13 Klausul 4.2.7 terhadap sinyal di luar rentang 30 - 200 BPM
         return when {
             rawBpm < MIN_VALID_BPM -> Triple(MIN_VALID_BPM, RateStatus.BELOW_RANGE, true)
             rawBpm > MAX_VALID_BPM -> Triple(MAX_VALID_BPM, RateStatus.ABOVE_RANGE, true)
@@ -284,13 +299,12 @@ class SignalProcessor(
     }
 
     /**
-     * Kalkulasi RPM pada seluruh window (hingga 15 detik) dengan filter noise floor.
+     * Kalkulasi RPM pada seluruh window (hingga 15 detik) dengan filter noise floor & ambang puncak.
      */
     private fun calculateRespiratoryRateRpm(t: DoubleArray, yFilt: DoubleArray): Int? {
         val startIndex = yFilt.indices.firstOrNull { t[it] - t[0] >= 0.5 } ?: 0
         if (yFilt.size - startIndex < 30) return null
 
-        // Hitung komponen AC (deviasi dari rata-rata) untuk mengecek keberadaan gerakan napas
         var sum = 0.0
         var count = 0
         for (i in startIndex until yFilt.size) {
@@ -315,10 +329,12 @@ class SignalProcessor(
 
         val inhalePeakTimes = mutableListOf<Double>()
         val minBreathPeriodSec = 1.8 // Maksimal ~33 RPM
+        val minPeakProminence = 0.5 * acRms
 
         for (i in (startIndex + 1) until derivative.size) {
             val isTurningPointPeak = derivative[i - 1] > 0.0 && derivative[i] <= 0.0
-            if (isTurningPointPeak) {
+            val peakAmplitude = max(yFilt[i - 1], yFilt[i]) - meanY
+            if (isTurningPointPeak && peakAmplitude > minPeakProminence) {
                 if (inhalePeakTimes.isEmpty() || (t[i] - inhalePeakTimes.last()) >= minBreathPeriodSec) {
                     inhalePeakTimes.add(t[i])
                 }

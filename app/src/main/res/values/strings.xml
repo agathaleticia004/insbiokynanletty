@@ -16,7 +16,8 @@
         <string name="btn_rekam">Mulai rekam</string>
         <string name="btn_stop">Stop</string>
         <string name="btn_reset">Reset</string>
-    <string name="status_artefak">Gerakan berlebih, mohon diam sejenak!</string>
-    <string name="status_sinyal_lemah">Sinyal lemah / Ponsel belum di dada</string>
+    <string name="status_artefak">GERAKAN BERLEBIH, MOHON DIAM SEJENAK</string>
+    <string name="status_sinyal_lemah">SINYAL LEMAH / PONSEL BELUM DI DADA</string>
+    <string name="status_data_belum_diperoleh">Data belum diperoleh.\nMohon lakukan pengukuran ulang.</string>
 </resources>
 
