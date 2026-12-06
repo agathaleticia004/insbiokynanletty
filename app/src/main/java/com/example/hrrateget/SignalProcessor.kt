@@ -55,7 +55,7 @@ class SignalProcessor(private val maxSamples: Int = 3000) {
 
         // Parameter respirasi sumbu-Y (acuan monitor dewasa IEC 60601-2-49 / IEC 80601-2-49)
         private const val RPM_SUBWINDOW_SEC = 25.0
-        private const val MIN_RESP_DURATION_SEC = 6.0
+        private const val MIN_RESP_DURATION_SEC = 15.0
         private const val MIN_VALID_RPM = 4
         private const val MAX_VALID_RPM = 60
         private const val MIN_RESP_SIGNAL_RMS = 0.008

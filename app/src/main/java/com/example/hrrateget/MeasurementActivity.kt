@@ -48,7 +48,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
         // Interval kedip visual IEC 60601-1-8 (Prioritas Tinggi vs Menengah)
         private const val HIGH_PRIORITY_BLINK_MS = 250L
-        private const val MEDIUM_PRIORITY_BLINK_MS = 500L
+        private const val MEDIUM_PRIORITY_BLINK_MS = 850L
 
         private const val ALARM_VOLUME = 0.30f
 
