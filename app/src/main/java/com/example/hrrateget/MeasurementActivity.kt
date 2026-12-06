@@ -49,8 +49,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         // Interval kedip visual IEC 60601-1-8 (Prioritas Tinggi vs Menengah)
         private const val HIGH_PRIORITY_BLINK_MS = 250L
         private const val MEDIUM_PRIORITY_BLINK_MS = 850L
-
-        private const val ALARM_VOLUME = 0.30f
+        private const val ALARM_VOLUME = 0.65f
 
         // Posisi vertikal tv_status
         private const val STATUS_BIAS_NORMAL = 0.16f
@@ -94,9 +93,12 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
     private lateinit var sensorManager: SensorManager
     private var accelerometer: Sensor? = null
+    private var gyroscope: Sensor? = null
 
     private var isRecording = false
     private var startTimestampNs: Long = 0L
+    private var latestGyroY: Float = 0f
+
     private val signalProcessor = SignalProcessor(maxSamples = 3000)
     private var lastUpdateSec: Double = 0.0
 
@@ -132,7 +134,11 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             val alphaVal = if (blinkState) 1.0f else 0.35f
             tvHasilBpm.alpha = if (isHrAlarmActive) alphaVal else 1.0f
             tvHasilRpm.alpha = if (isRrAlarmActive) alphaVal else 1.0f
-            val interval = if (isHighPriorityAlarm) HIGH_PRIORITY_BLINK_MS else MEDIUM_PRIORITY_BLINK_MS
+            val interval = if (isHighPriorityAlarm) {
+                HIGH_PRIORITY_BLINK_MS
+            } else {
+                MEDIUM_PRIORITY_BLINK_MS
+            }
             uiHandler.postDelayed(this, interval)
         }
     }
@@ -140,10 +146,12 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
     private fun setBtnRekamEnabled(enabled: Boolean) {
         btnRekam.isEnabled = enabled
         if (enabled) {
-            btnRekam.backgroundTintList = ColorStateList.valueOf(COLOR_BTN_ACTIVE_BG.toColorInt())
+            btnRekam.backgroundTintList =
+                ColorStateList.valueOf(COLOR_BTN_ACTIVE_BG.toColorInt())
             btnRekam.setTextColor(COLOR_BTN_ACTIVE_TEXT.toColorInt())
         } else {
-            btnRekam.backgroundTintList = ColorStateList.valueOf(COLOR_BTN_DISABLED_BG.toColorInt())
+            btnRekam.backgroundTintList =
+                ColorStateList.valueOf(COLOR_BTN_DISABLED_BG.toColorInt())
             btnRekam.setTextColor(COLOR_WHITE.toColorInt())
         }
     }
@@ -152,6 +160,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContentView(R.layout.activity_measurement)
+
         ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.main)) { v, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             v.setPadding(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom)
@@ -214,6 +223,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
         sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
         accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        gyroscope = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
 
         if (accelerometer == null) {
             Toast.makeText(
@@ -222,6 +232,8 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
                 Toast.LENGTH_LONG
             ).show()
             setBtnRekamEnabled(false)
+        } else {
+            setBtnRekamEnabled(true)
         }
 
         tvStatus.setOnClickListener {
@@ -248,6 +260,8 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             signalProcessor.clear()
             startTimestampNs = 0L
             lastUpdateSec = 0.0
+            latestGyroY = 0f
+
             tvInstruksi.visibility = View.VISIBLE
             setVitalVisibility(true)
             setStatusVerticalBias(STATUS_BIAS_NORMAL)
@@ -298,15 +312,19 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun mulaiPerekamanSensor() {
-        accelerometer?.let { sensor ->
+        accelerometer?.let { accSensor ->
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             hentikanAlarm()
             signalProcessor.clear()
             startTimestampNs = 0L
             lastUpdateSec = 0.0
+            latestGyroY = 0f
             isRecording = true
 
-            sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)
+            sensorManager.registerListener(this, accSensor, SensorManager.SENSOR_DELAY_GAME)
+            gyroscope?.let { gyroSensor ->
+                sensorManager.registerListener(this, gyroSensor, SensorManager.SENSOR_DELAY_GAME)
+            }
 
             tvInstruksi.visibility = View.VISIBLE
             setVitalVisibility(true)
@@ -320,7 +338,8 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
             setBtnRekamEnabled(false)
             btnStop.isEnabled = true
-            btnStop.backgroundTintList = ColorStateList.valueOf(COLOR_BTN_STOP_ACTIVE.toColorInt())
+            btnStop.backgroundTintList =
+                ColorStateList.valueOf(COLOR_BTN_STOP_ACTIVE.toColorInt())
             btnStop.setTextColor(COLOR_BTN_ACTIVE_TEXT.toColorInt())
             btnStop.text = getString(R.string.btn_stop)
         }
@@ -341,9 +360,10 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             hentikanAlarm()
         }
 
-        setBtnRekamEnabled(true)
+        setBtnRekamEnabled(accelerometer != null)
         btnStop.isEnabled = false
-        btnStop.backgroundTintList = ColorStateList.valueOf(COLOR_BTN_DISABLED_BG.toColorInt())
+        btnStop.backgroundTintList =
+            ColorStateList.valueOf(COLOR_BTN_DISABLED_BG.toColorInt())
         btnStop.setTextColor(COLOR_WHITE.toColorInt())
         btnStop.text = getString(R.string.btn_stop)
     }
@@ -351,19 +371,25 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
     override fun onSensorChanged(event: SensorEvent?) {
         if (!isRecording || event == null) return
 
-        if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
-            if (startTimestampNs == 0L) {
-                startTimestampNs = event.timestamp
+        when (event.sensor.type) {
+            Sensor.TYPE_GYROSCOPE -> {
+                // Sumbu-Y (cranio-caudal) untuk Gyrocardiography (GCG)
+                latestGyroY = event.values[1]
             }
-            val elapsedSec = (event.timestamp - startTimestampNs) / 1_000_000_000.0
-            val rawZ = event.values[2]
-            val rawY = event.values[1]
+            Sensor.TYPE_ACCELEROMETER -> {
+                if (startTimestampNs == 0L) {
+                    startTimestampNs = event.timestamp
+                }
+                val elapsedSec = (event.timestamp - startTimestampNs) / 1_000_000_000.0
+                val rawZ = event.values[2]
+                val rawY = event.values[1]
 
-            signalProcessor.addSample(elapsedSec, rawZ, rawY)
+                signalProcessor.addSample(elapsedSec, rawZ, rawY, latestGyroY)
 
-            if (elapsedSec >= 5.0 && (elapsedSec - lastUpdateSec) >= 1.0) {
-                lastUpdateSec = elapsedSec
-                perbaruiTampilanVital(isFinal = false)
+                if (elapsedSec >= 5.0 && (elapsedSec - lastUpdateSec) >= 1.0) {
+                    lastUpdateSec = elapsedSec
+                    perbaruiTampilanVital(isFinal = false)
+                }
             }
         }
     }
@@ -395,7 +421,6 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             tvStatus.text = getString(R.string.status_data_belum_diperoleh)
             tvStatus.setTextColor(COLOR_ALERT_CRIMSON.toColorInt())
             setVitalVisibility(false)
-
             if (result.durationSec < 4.0) {
                 Toast.makeText(
                     this,
@@ -430,7 +455,8 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
         // Format BPM sesuai EC13 Klausul 4.2.7 (30 - 200 BPM & clamping out-of-range)
         val bpmText = when (result.bpmStatus) {
-            SignalProcessor.RateStatus.NORMAL -> result.bpm?.toString() ?: getString(R.string.nilai_awal)
+            SignalProcessor.RateStatus.NORMAL ->
+                result.bpm?.toString() ?: getString(R.string.nilai_awal)
             SignalProcessor.RateStatus.BELOW_RANGE -> "<30"
             SignalProcessor.RateStatus.ABOVE_RANGE -> ">200"
             SignalProcessor.RateStatus.INVALID -> getString(R.string.nilai_awal)
@@ -439,7 +465,8 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
         // Format RPM sesuai monitor dewasa (4 - 60 RPM & clamping out-of-range)
         val rpmText = when (result.rpmStatus) {
-            SignalProcessor.RateStatus.NORMAL -> result.rpm?.toString() ?: getString(R.string.nilai_awal)
+            SignalProcessor.RateStatus.NORMAL ->
+                result.rpm?.toString() ?: getString(R.string.nilai_awal)
             SignalProcessor.RateStatus.BELOW_RANGE -> "<4"
             SignalProcessor.RateStatus.ABOVE_RANGE -> ">60"
             SignalProcessor.RateStatus.INVALID -> getString(R.string.nilai_awal)
@@ -529,10 +556,12 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         setStatusVerticalBias(STATUS_BIAS_ALARM)
 
         tvHasilBpm.setTextColor(
-            if (hrTriggered) COLOR_ALERT_CRIMSON.toColorInt() else COLOR_PRIMARY_NAVY.toColorInt()
+            if (hrTriggered) COLOR_ALERT_CRIMSON.toColorInt()
+            else COLOR_PRIMARY_NAVY.toColorInt()
         )
         tvHasilRpm.setTextColor(
-            if (rrTriggered) COLOR_ALERT_CRIMSON.toColorInt() else COLOR_PRIMARY_NAVY.toColorInt()
+            if (rrTriggered) COLOR_ALERT_CRIMSON.toColorInt()
+            else COLOR_PRIMARY_NAVY.toColorInt()
         )
 
         if (!hrTriggered) tvHasilBpm.alpha = 1.0f
@@ -603,7 +632,6 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
     private fun mulaiAudioAlarm() {
         if (mediaPlayer?.isPlaying == true) return
         hentikanAudioAlarm()
-
         runCatching {
             val audioAttributes = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_ALARM)
@@ -633,8 +661,8 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
                 }
                 player.release()
             }
+            mediaPlayer = null
         }
-        mediaPlayer = null
     }
 
     private fun hentikanAlarm() {
@@ -647,12 +675,10 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         muteCountDownTimer?.cancel()
         muteCountDownTimer = null
         activeAlarmLabel = ""
-
         uiHandler.removeCallbacks(visualBlinkRunnable)
         tvHasilBpm.alpha = 1.0f
         tvHasilRpm.alpha = 1.0f
         setStatusVerticalBias(STATUS_BIAS_NORMAL)
-
         if (isRecording) {
             btnStop.text = getString(R.string.btn_stop)
         }
@@ -660,7 +686,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
-        // Tidak diperlukan untuk akselerometer
+        // Tidak diperlukan untuk akselerometer dan giroskop
     }
 
     override fun onPause() {
