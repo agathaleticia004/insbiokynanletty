@@ -36,7 +36,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         private const val MAX_ALLOWED_HIGH_LIMIT = 200
         private const val ALARM_LIMIT_STEP = 5
 
-        // Rentang penyesuaian batas alarm RR dewasa (acuan monitor pasien IEC 60601-2-49)
+        // Rentang penyesuaian batas alarm RR dewasa (acuan monitor pasien IEC 60601-2-49 / IEC 80601-2-49)
         private const val MIN_ALLOWED_RR_LOW_LIMIT = 4
         private const val MAX_ALLOWED_RR_LOW_LIMIT = 30
         private const val MIN_ALLOWED_RR_HIGH_LIMIT = 10
@@ -45,12 +45,25 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
         // Durasi pembungkaman sementara (Audio Pause/Silence <= 120 detik sesuai EC13 & IEC 60601-1-8)
         private const val ALARM_SILENCE_DURATION_MS = 60_000L
-        private const val VISUAL_BLINK_INTERVAL_MS = 500L
+
+        // Interval kedip visual IEC 60601-1-8 (Prioritas Tinggi vs Menengah)
+        private const val HIGH_PRIORITY_BLINK_MS = 250L
+        private const val MEDIUM_PRIORITY_BLINK_MS = 500L
+
         private const val ALARM_VOLUME = 0.30f
 
         // Posisi vertikal tv_status
         private const val STATUS_BIAS_NORMAL = 0.16f
         private const val STATUS_BIAS_ALARM = 0.14f
+
+        // Kode warna UI valid (#RRGGBB)
+        private const val COLOR_PRIMARY_NAVY = "#131199"
+        private const val COLOR_BTN_ACTIVE_BG = "#5679BA"
+        private const val COLOR_BTN_ACTIVE_TEXT = "#FBFCD2"
+        private const val COLOR_BTN_DISABLED_BG = "#8FA8CE"
+        private const val COLOR_BTN_STOP_ACTIVE = "#8053A3"
+        private const val COLOR_ALERT_CRIMSON = "#CC005D"
+        private const val COLOR_WHITE = "#FFFFFF"
     }
 
     private lateinit var tvInstruksi: TextView
@@ -84,7 +97,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
     private var isRecording = false
     private var startTimestampNs: Long = 0L
-    private val signalProcessor = SignalProcessor(maxSamples = 2500)
+    private val signalProcessor = SignalProcessor(maxSamples = 3000)
     private var lastUpdateSec: Double = 0.0
 
     // Batas alarm HR aktif (default 50 - 120 BPM)
@@ -100,6 +113,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
     private var isAlarmActive = false
     private var isHrAlarmActive = false
     private var isRrAlarmActive = false
+    private var isHighPriorityAlarm = false
     private var isAlarmSilenced = false
     private var muteCountDownTimer: CountDownTimer? = null
     private var muteSecondsRemaining = 0
@@ -118,18 +132,19 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             val alphaVal = if (blinkState) 1.0f else 0.35f
             tvHasilBpm.alpha = if (isHrAlarmActive) alphaVal else 1.0f
             tvHasilRpm.alpha = if (isRrAlarmActive) alphaVal else 1.0f
-            uiHandler.postDelayed(this, VISUAL_BLINK_INTERVAL_MS)
+            val interval = if (isHighPriorityAlarm) HIGH_PRIORITY_BLINK_MS else MEDIUM_PRIORITY_BLINK_MS
+            uiHandler.postDelayed(this, interval)
         }
     }
 
     private fun setBtnRekamEnabled(enabled: Boolean) {
         btnRekam.isEnabled = enabled
         if (enabled) {
-            btnRekam.backgroundTintList = ColorStateList.valueOf("#5679BA".toColorInt())
-            btnRekam.setTextColor("#FBFCD2".toColorInt())
+            btnRekam.backgroundTintList = ColorStateList.valueOf(COLOR_BTN_ACTIVE_BG.toColorInt())
+            btnRekam.setTextColor(COLOR_BTN_ACTIVE_TEXT.toColorInt())
         } else {
-            btnRekam.backgroundTintList = ColorStateList.valueOf("#8FA8CE".toColorInt())
-            btnRekam.setTextColor("#FFFFFF".toColorInt())
+            btnRekam.backgroundTintList = ColorStateList.valueOf(COLOR_BTN_DISABLED_BG.toColorInt())
+            btnRekam.setTextColor(COLOR_WHITE.toColorInt())
         }
     }
 
@@ -137,7 +152,6 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContentView(R.layout.activity_measurement)
-
         ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.main)) { v, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             v.setPadding(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom)
@@ -234,15 +248,15 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             signalProcessor.clear()
             startTimestampNs = 0L
             lastUpdateSec = 0.0
-
             tvInstruksi.visibility = View.VISIBLE
             setVitalVisibility(true)
+            setStatusVerticalBias(STATUS_BIAS_NORMAL)
             tvStatus.text = getString(R.string.status_siap)
-            tvStatus.setTextColor("#131199".toColorInt())
+            tvStatus.setTextColor(COLOR_PRIMARY_NAVY.toColorInt())
             tvHasilBpm.text = getString(R.string.nilai_awal)
-            tvHasilBpm.setTextColor("#131199".toColorInt())
+            tvHasilBpm.setTextColor(COLOR_PRIMARY_NAVY.toColorInt())
             tvHasilRpm.text = getString(R.string.nilai_awal)
-            tvHasilRpm.setTextColor("#131199".toColorInt())
+            tvHasilRpm.setTextColor(COLOR_PRIMARY_NAVY.toColorInt())
         }
     }
 
@@ -256,7 +270,6 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
                 .coerceIn(maxOf(MIN_ALLOWED_HIGH_LIMIT, lowHrAlarmLimit), MAX_ALLOWED_HIGH_LIMIT)
         }
         perbaruiTampilanBatasAlarm()
-
         if (signalProcessor.getWindowDuration() >= 4.0) {
             perbaruiTampilanVital(isFinal = !isRecording)
         }
@@ -272,7 +285,6 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
                 .coerceIn(maxOf(MIN_ALLOWED_RR_HIGH_LIMIT, lowRrAlarmLimit), MAX_ALLOWED_RR_HIGH_LIMIT)
         }
         perbaruiTampilanBatasAlarm()
-
         if (signalProcessor.getWindowDuration() >= 4.0) {
             perbaruiTampilanVital(isFinal = !isRecording)
         }
@@ -298,17 +310,18 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
             tvInstruksi.visibility = View.VISIBLE
             setVitalVisibility(true)
+            setStatusVerticalBias(STATUS_BIAS_NORMAL)
             tvStatus.text = getString(R.string.status_merekam)
-            tvStatus.setTextColor("#131199".toColorInt())
+            tvStatus.setTextColor(COLOR_PRIMARY_NAVY.toColorInt())
             tvHasilBpm.text = getString(R.string.nilai_awal)
-            tvHasilBpm.setTextColor("#131199".toColorInt())
+            tvHasilBpm.setTextColor(COLOR_PRIMARY_NAVY.toColorInt())
             tvHasilRpm.text = getString(R.string.nilai_awal)
-            tvHasilRpm.setTextColor("#131199".toColorInt())
+            tvHasilRpm.setTextColor(COLOR_PRIMARY_NAVY.toColorInt())
 
             setBtnRekamEnabled(false)
             btnStop.isEnabled = true
-            btnStop.backgroundTintList = ColorStateList.valueOf("#8053A3".toColorInt())
-            btnStop.setTextColor("#FBFCD2".toColorInt())
+            btnStop.backgroundTintList = ColorStateList.valueOf(COLOR_BTN_STOP_ACTIVE.toColorInt())
+            btnStop.setTextColor(COLOR_BTN_ACTIVE_TEXT.toColorInt())
             btnStop.text = getString(R.string.btn_stop)
         }
     }
@@ -322,7 +335,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
         if (selesai) {
             tvStatus.text = getString(R.string.status_selesai)
-            tvStatus.setTextColor("#131199".toColorInt())
+            tvStatus.setTextColor(COLOR_PRIMARY_NAVY.toColorInt())
             perbaruiTampilanVital(isFinal = true)
         } else {
             hentikanAlarm()
@@ -330,8 +343,8 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
         setBtnRekamEnabled(true)
         btnStop.isEnabled = false
-        btnStop.backgroundTintList = ColorStateList.valueOf("#8FA8CE".toColorInt())
-        btnStop.setTextColor("#FFFFFF".toColorInt())
+        btnStop.backgroundTintList = ColorStateList.valueOf(COLOR_BTN_DISABLED_BG.toColorInt())
+        btnStop.setTextColor(COLOR_WHITE.toColorInt())
         btnStop.text = getString(R.string.btn_stop)
     }
 
@@ -342,7 +355,6 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             if (startTimestampNs == 0L) {
                 startTimestampNs = event.timestamp
             }
-
             val elapsedSec = (event.timestamp - startTimestampNs) / 1_000_000_000.0
             val rawZ = event.values[2]
             val rawY = event.values[1]
@@ -379,17 +391,27 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         if (isFinal && isSinyalBermasalah) {
             hentikanAlarm()
             tvInstruksi.visibility = View.INVISIBLE
+            setStatusVerticalBias(STATUS_BIAS_NORMAL)
             tvStatus.text = getString(R.string.status_data_belum_diperoleh)
-            tvStatus.setTextColor("#CC005D".toColorInt())
+            tvStatus.setTextColor(COLOR_ALERT_CRIMSON.toColorInt())
             setVitalVisibility(false)
+
+            if (result.durationSec < 4.0) {
+                Toast.makeText(
+                    this,
+                    "Rekam selama minimal 5-10 detik agar detak jantung dan napas terbaca dengan akurat.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
             return
         }
 
         if (result.quality == SignalProcessor.SignalQuality.MOTION_ARTIFACT_OVERLOAD) {
             hentikanAlarm()
             tvInstruksi.visibility = View.INVISIBLE
+            setStatusVerticalBias(STATUS_BIAS_NORMAL)
             tvStatus.text = getString(R.string.status_artefak)
-            tvStatus.setTextColor("#CC005D".toColorInt())
+            tvStatus.setTextColor(COLOR_ALERT_CRIMSON.toColorInt())
             setVitalVisibility(false)
             return
         }
@@ -397,8 +419,9 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         if (result.quality == SignalProcessor.SignalQuality.LOW_SIGNAL_OR_NO_CONTACT) {
             hentikanAlarm()
             tvInstruksi.visibility = View.INVISIBLE
+            setStatusVerticalBias(STATUS_BIAS_NORMAL)
             tvStatus.text = getString(R.string.status_sinyal_lemah)
-            tvStatus.setTextColor("#CC005D".toColorInt())
+            tvStatus.setTextColor(COLOR_ALERT_CRIMSON.toColorInt())
             setVitalVisibility(false)
             return
         }
@@ -425,6 +448,8 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
         // Evaluasi Batas Alarm HR
         val bpmVal = result.bpm
+        val isHrOutOfRange = result.bpmStatus == SignalProcessor.RateStatus.BELOW_RANGE ||
+                result.bpmStatus == SignalProcessor.RateStatus.ABOVE_RANGE
         val isHrLowAlarm = result.bpmStatus == SignalProcessor.RateStatus.BELOW_RANGE ||
                 (bpmVal != null && bpmVal < lowHrAlarmLimit)
         val isHrHighAlarm = result.bpmStatus == SignalProcessor.RateStatus.ABOVE_RANGE ||
@@ -433,6 +458,8 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
         // Evaluasi Batas Alarm RR
         val rpmVal = result.rpm
+        val isRrOutOfRange = result.rpmStatus == SignalProcessor.RateStatus.BELOW_RANGE ||
+                result.rpmStatus == SignalProcessor.RateStatus.ABOVE_RANGE
         val isRrLowAlarm = result.rpmStatus == SignalProcessor.RateStatus.BELOW_RANGE ||
                 (rpmVal != null && rpmVal < lowRrAlarmLimit)
         val isRrHighAlarm = result.rpmStatus == SignalProcessor.RateStatus.ABOVE_RANGE ||
@@ -447,18 +474,25 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
                 isRrHighAlarm -> "RR TERLALU TINGGI!"
                 else -> "RR TERLALU RENDAH!"
             }
-            aktifkanAlarm(label = label, hrTriggered = hrAlarm, rrTriggered = rrAlarm)
+            val highPriority = isHrOutOfRange || isRrOutOfRange || (hrAlarm && rrAlarm)
+            aktifkanAlarm(
+                label = label,
+                hrTriggered = hrAlarm,
+                rrTriggered = rrAlarm,
+                highPriority = highPriority
+            )
         } else {
             hentikanAlarm()
             tvInstruksi.visibility = View.VISIBLE
-            tvHasilBpm.setTextColor("#131199".toColorInt())
-            tvHasilRpm.setTextColor("#131199".toColorInt())
-            if (!isFinal) {
-                tvStatus.text = getString(R.string.status_merekam)
+            setStatusVerticalBias(STATUS_BIAS_NORMAL)
+            tvHasilBpm.setTextColor(COLOR_PRIMARY_NAVY.toColorInt())
+            tvHasilRpm.setTextColor(COLOR_PRIMARY_NAVY.toColorInt())
+            tvStatus.text = if (!isFinal) {
+                getString(R.string.status_merekam)
             } else {
-                tvStatus.text = getString(R.string.status_selesai)
+                getString(R.string.status_selesai)
             }
-            tvStatus.setTextColor("#131199".toColorInt())
+            tvStatus.setTextColor(COLOR_PRIMARY_NAVY.toColorInt())
         }
 
         Log.d(
@@ -478,26 +512,29 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
                 isAlarmActive
             )
         )
-
-        if (isFinal && result.durationSec < 4.0) {
-            Toast.makeText(
-                this,
-                "Rekam selama minimal 5-10 detik agar detak jantung dan napas terbaca dengan akurat.",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
     }
 
-    private fun aktifkanAlarm(label: String, hrTriggered: Boolean, rrTriggered: Boolean) {
+    private fun aktifkanAlarm(
+        label: String,
+        hrTriggered: Boolean,
+        rrTriggered: Boolean,
+        highPriority: Boolean
+    ) {
         activeAlarmLabel = label
         isHrAlarmActive = hrTriggered
         isRrAlarmActive = rrTriggered
+        isHighPriorityAlarm = highPriority
 
         tvInstruksi.visibility = View.INVISIBLE
         setStatusVerticalBias(STATUS_BIAS_ALARM)
 
-        tvHasilBpm.setTextColor(if (hrTriggered) "#CC005D".toColorInt() else "#131199".toColorInt())
-        tvHasilRpm.setTextColor(if (rrTriggered) "#CC005D".toColorInt() else "#131199".toColorInt())
+        tvHasilBpm.setTextColor(
+            if (hrTriggered) COLOR_ALERT_CRIMSON.toColorInt() else COLOR_PRIMARY_NAVY.toColorInt()
+        )
+        tvHasilRpm.setTextColor(
+            if (rrTriggered) COLOR_ALERT_CRIMSON.toColorInt() else COLOR_PRIMARY_NAVY.toColorInt()
+        )
+
         if (!hrTriggered) tvHasilBpm.alpha = 1.0f
         if (!rrTriggered) tvHasilRpm.alpha = 1.0f
 
@@ -513,11 +550,11 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun perbaruiTeksStatusAlarm() {
-        tvStatus.setTextColor("#CC005D".toColorInt())
+        tvStatus.setTextColor(COLOR_ALERT_CRIMSON.toColorInt())
         if (isAlarmSilenced) {
             tvStatus.text = String.format(
                 Locale.US,
-                "%s\n[ALARM DI-MUTE]\n Alarm berbunyi kembali dalam %ds",
+                "%s\n[ALARM DI-MUTE]\nAlarm berbunyi kembali dalam %ds",
                 activeAlarmLabel,
                 muteSecondsRemaining
             )
@@ -540,7 +577,6 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         isAlarmSilenced = true
         hentikanAudioAlarm()
         muteCountDownTimer?.cancel()
-
         muteSecondsRemaining = (ALARM_SILENCE_DURATION_MS / 1000L).toInt()
         perbaruiTeksStatusAlarm()
 
@@ -605,15 +641,18 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         isAlarmActive = false
         isHrAlarmActive = false
         isRrAlarmActive = false
+        isHighPriorityAlarm = false
         isAlarmSilenced = false
         muteSecondsRemaining = 0
         muteCountDownTimer?.cancel()
         muteCountDownTimer = null
         activeAlarmLabel = ""
+
         uiHandler.removeCallbacks(visualBlinkRunnable)
         tvHasilBpm.alpha = 1.0f
         tvHasilRpm.alpha = 1.0f
         setStatusVerticalBias(STATUS_BIAS_NORMAL)
+
         if (isRecording) {
             btnStop.text = getString(R.string.btn_stop)
         }
@@ -630,8 +669,9 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             hentikanPerekamanSensor(selesai = false)
             tvInstruksi.visibility = View.VISIBLE
             setVitalVisibility(true)
+            setStatusVerticalBias(STATUS_BIAS_NORMAL)
             tvStatus.text = getString(R.string.status_siap)
-            tvStatus.setTextColor("#131199".toColorInt())
+            tvStatus.setTextColor(COLOR_PRIMARY_NAVY.toColorInt())
         } else {
             hentikanAlarm()
         }

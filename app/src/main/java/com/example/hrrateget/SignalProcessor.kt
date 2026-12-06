@@ -1,12 +1,14 @@
 package com.example.hrrateget
 
 import kotlin.math.PI
+import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlin.math.tan
 
-class SignalProcessor(private val maxSamples: Int = 2500) {
+class SignalProcessor(private val maxSamples: Int = 3000) {
 
     enum class SignalQuality {
         GOOD,
@@ -32,34 +34,38 @@ class SignalProcessor(private val maxSamples: Int = 2500) {
     )
 
     companion object {
-        // Batas penyimpanan buffer berbasis waktu (detik) agar konsisten di 50 Hz maupun 100+ Hz
+        // Frekuensi cuplik seragam hasil interpolasi linear (50 Hz sesuai Nayak & Bolic 2024)
+        private const val TARGET_SAMPLE_RATE_HZ = 50.0
+
+        // Batas penyimpanan buffer optimal 25 detik (Romano et al., Biosensors 2022)
         private const val MAX_BUFFER_DURATION_SEC = 25.0
 
         // Parameter kesesuaian ANSI/AAMI EC13:2002 & IEC 60601-2-27 (Klausul 4.2.7 & 4.2.8.4-4.2.8.6)
         private const val MIN_VALID_BPM = 30
         private const val MAX_VALID_BPM = 200
         private const val REFRACTORY_MAX_BPM = 215 // Periode refrakter ~0,279 detik untuk mencegah double-counting S1/S2
-        private const val BPM_SUBWINDOW_SEC = 8.0   // Window evaluasi <= 10 detik untuk Time to Alarm
+        private const val BPM_SUBWINDOW_SEC = 8.0 // Window evaluasi <= 10 detik untuk Time to Alarm
 
         // Parameter deteksi artefak gerakan & kualitas sinyal (Klausul 4.2 & 4.2.9.1)
         private const val MOTION_OVERLOAD_WINDOW_SEC = 4.0
         private const val MOTION_OVERLOAD_THRESHOLD = 2.5 // m/s^2
+        private const val MOTION_HPF_CUTOFF_HZ = 0.5
         private const val MIN_HEART_SIGNAL_RMS = 0.015
         private const val MIN_WINDOW_DURATION_SEC = 4.0
 
-        // Parameter respirasi sumbu-Y (acuan rentang monitor dewasa IEC 60601-2-49)
-        private const val RPM_SUBWINDOW_SEC = 15.0
+        // Parameter respirasi sumbu-Y (acuan monitor dewasa IEC 60601-2-49 / IEC 80601-2-49)
+        private const val RPM_SUBWINDOW_SEC = 25.0
         private const val MIN_RESP_DURATION_SEC = 6.0
         private const val MIN_VALID_RPM = 4
         private const val MAX_VALID_RPM = 60
         private const val MIN_RESP_SIGNAL_RMS = 0.008
 
         // Frekuensi cutoff filter IIR Butterworth (Hz)
-        private const val HEART_HPF_CUTOFF_HZ = 0.5
-        private const val HEART_LPF_CUTOFF_HZ = 15.0
+        private const val HEART_HPF_CUTOFF_HZ = 2.0 // Meredam kontaminasi harmonik pernapasan pada SCG
+        private const val HEART_LPF_CUTOFF_HZ = 20.0
         private const val HEART_ENVELOPE_LPF_HZ = 3.2 // LPF amplop energi SCG (~192 BPM)
         private const val RESP_HPF_CUTOFF_HZ = 0.08
-        private const val RESP_LPF_CUTOFF_HZ = 1.1   // Mendukung laju napas hingga 60 RPM (1,0 Hz)
+        private const val RESP_LPF_CUTOFF_HZ = 1.1 // Mendukung laju napas hingga 60 RPM (1,0 Hz)
     }
 
     private data class RawSample(
@@ -94,6 +100,7 @@ class SignalProcessor(private val maxSamples: Int = 2500) {
                 rawY = rawY.toDouble()
             )
         )
+
         while (samples.isNotEmpty() && (timestampSec - samples.first().timestampSec) > MAX_BUFFER_DURATION_SEC) {
             samples.removeFirst()
         }
@@ -111,7 +118,7 @@ class SignalProcessor(private val maxSamples: Int = 2500) {
     }
 
     /**
-     * Memproses window sinyal aktif untuk menghasilkan kualitas sinyal, BPM, dan RPM.
+     * Memproses window sinyal aktif secara independen untuk kanal HR (sumbu-Z) dan RR (sumbu-Y).
      */
     fun processWindow(): ProcessResult {
         val durationSec = getWindowDuration()
@@ -126,26 +133,43 @@ class SignalProcessor(private val maxSamples: Int = 2500) {
             )
         }
 
-        val fs = ((samples.size - 1) / durationSec).coerceIn(10.0, 250.0)
-        val times = DoubleArray(samples.size) { samples[it].timestampSec }
-        val zRaw = DoubleArray(samples.size) { samples[it].rawZ }
-        val yRaw = DoubleArray(samples.size) { samples[it].rawY }
+        val rawTimes = DoubleArray(samples.size) { samples[it].timestampSec }
+        val rawZ = DoubleArray(samples.size) { samples[it].rawZ }
+        val rawY = DoubleArray(samples.size) { samples[it].rawY }
+
+        // Resampling linear ke 50 Hz seragam agar koefisien filter Butterworth stabil terhadap jitter sensor
+        val fs = TARGET_SAMPLE_RATE_HZ
+        val uniformLen = floor(durationSec * fs).toInt() + 1
+        if (uniformLen < 20) {
+            return ProcessResult(
+                quality = SignalQuality.INSUFFICIENT_DATA,
+                durationSec = durationSec,
+                bpm = null,
+                bpmStatus = RateStatus.INVALID,
+                rpm = null,
+                rpmStatus = RateStatus.INVALID
+            )
+        }
+
+        val t0 = rawTimes.first()
+        val times = DoubleArray(uniformLen) { idx -> t0 + idx / fs }
+        val zUniform = resampleUniform(rawTimes, rawZ, times)
+        val yUniform = resampleUniform(rawTimes, rawY, times)
 
         // Hilangkan komponen DC awal (gravitasi statis) sebelum pemfilteran
-        val zMean = zRaw.average()
-        val yMean = yRaw.average()
-        val zCentered = DoubleArray(samples.size) { zRaw[it] - zMean }
-        val yCentered = DoubleArray(samples.size) { yRaw[it] - yMean }
+        val zMean = zUniform.average()
+        val yMean = yUniform.average()
+        val zCentered = DoubleArray(uniformLen) { zUniform[it] - zMean }
+        val yCentered = DoubleArray(uniformLen) { yUniform[it] - yMean }
 
-        // 1. Filter dinamis zero-phase untuk deteksi artefak gerakan (HPF 0.5 Hz pada sumbu-Z dan sumbu-Y)
-        val dynZ = applyZeroPhaseButterworth2ndOrder(zCentered, fs, HEART_HPF_CUTOFF_HZ, highPass = true)
-        val dynY = applyZeroPhaseButterworth2ndOrder(yCentered, fs, HEART_HPF_CUTOFF_HZ, highPass = true)
+        // 1. Deteksi artefak gerakan kasar pada 4 detik terakhir (HPF 0.5 Hz pada sumbu-Z & sumbu-Y)
+        val dynMotionZ = applyZeroPhaseButterworth2ndOrder(zCentered, fs, MOTION_HPF_CUTOFF_HZ, highPass = true)
+        val dynMotionY = applyZeroPhaseButterworth2ndOrder(yCentered, fs, MOTION_HPF_CUTOFF_HZ, highPass = true)
+        val motionSamples = min(uniformLen, (MOTION_OVERLOAD_WINDOW_SEC * fs).roundToInt())
+        val motionStartIdx = (uniformLen - motionSamples).coerceAtLeast(0)
 
-        val latestTime = times.last()
-        val overloadStart = latestTime - MOTION_OVERLOAD_WINDOW_SEC
-        for (i in times.indices.reversed()) {
-            if (times[i] < overloadStart) break
-            val mag = sqrt(dynZ[i] * dynZ[i] + dynY[i] * dynY[i])
+        for (i in motionStartIdx until uniformLen) {
+            val mag = sqrt(dynMotionZ[i] * dynMotionZ[i] + dynMotionY[i] * dynMotionY[i])
             if (mag > MOTION_OVERLOAD_THRESHOLD) {
                 hasLockedHeartSignal = false
                 hasLockedRespSignal = false
@@ -160,41 +184,74 @@ class SignalProcessor(private val maxSamples: Int = 2500) {
             }
         }
 
-        // 2. Bandpass zero-phase (0.5 - 15 Hz) untuk kanal SCG sumbu-Z
-        val scgFiltered = applyZeroPhaseButterworth2ndOrder(dynZ, fs, HEART_LPF_CUTOFF_HZ, highPass = false)
+        // 2. Kanal Jantung (SCG sumbu-Z): Bandpass zero-phase 2.0 - 20.0 Hz pada sub-window 8 detik
+        val scgHp = applyZeroPhaseButterworth2ndOrder(zCentered, fs, HEART_HPF_CUTOFF_HZ, highPass = true)
+        val scgFiltered = applyZeroPhaseButterworth2ndOrder(scgHp, fs, HEART_LPF_CUTOFF_HZ, highPass = false)
 
-        val bpmStartTime = latestTime - BPM_SUBWINDOW_SEC
-        var bpmStartIdx = 0
-        while (bpmStartIdx < times.size && times[bpmStartIdx] < bpmStartTime) {
-            bpmStartIdx++
-        }
-        val bpmWindowLen = times.size - bpmStartIdx
-        if (bpmWindowLen < 10) {
-            return ProcessResult(
-                quality = SignalQuality.INSUFFICIENT_DATA,
-                durationSec = durationSec,
-                bpm = null,
-                bpmStatus = RateStatus.INVALID,
-                rpm = null,
-                rpmStatus = RateStatus.INVALID
-            )
-        }
+        val bpmSamples = min(uniformLen, (BPM_SUBWINDOW_SEC * fs).roundToInt())
+        val bpmStartIdx = (uniformLen - bpmSamples).coerceAtLeast(0)
+        val scgSub = scgFiltered.copyOfRange(bpmStartIdx, uniformLen)
+        val timeSubBpm = times.copyOfRange(bpmStartIdx, uniformLen)
 
-        val scgSub = scgFiltered.copyOfRange(bpmStartIdx, times.size)
-        val timeSub = times.copyOfRange(bpmStartIdx, times.size)
+        val rmsZ = computeRms(scgSub)
+        val hrContactOk: Boolean
+        val bpm: Int?
+        val bpmStatus: RateStatus
 
-        val meanSubZ = scgSub.average()
-        var sumSqZ = 0.0
-        for (v in scgSub) {
-            val d = v - meanSubZ
-            sumSqZ += d * d
-        }
-        val rmsZ = sqrt(sumSqZ / scgSub.size)
-
-        // Jika RMS di bawah ambang kontak dada, reset lock dan tandai kontak lemah
         if (rmsZ < MIN_HEART_SIGNAL_RMS) {
             hasLockedHeartSignal = false
-            hasLockedRespSignal = false
+            hrContactOk = false
+            bpm = null
+            bpmStatus = RateStatus.INVALID
+        } else {
+            hrContactOk = true
+            val hrResult = computeHeartRate(scgSub, timeSubBpm, fs)
+            bpm = hrResult.first
+            bpmStatus = hrResult.second
+        }
+
+        // 3. Kanal Respirasi (sumbu-Y): Bandpass zero-phase 0.08 - 1.1 Hz pada window hingga 25 detik
+        val respHp = applyZeroPhaseButterworth2ndOrder(yCentered, fs, RESP_HPF_CUTOFF_HZ, highPass = true)
+        val respFiltered = applyZeroPhaseButterworth2ndOrder(respHp, fs, RESP_LPF_CUTOFF_HZ, highPass = false)
+
+        val rpmSamples = min(uniformLen, (RPM_SUBWINDOW_SEC * fs).roundToInt())
+        val rpmStartIdx = (uniformLen - rpmSamples).coerceAtLeast(0)
+        val respSub = respFiltered.copyOfRange(rpmStartIdx, uniformLen)
+        val timeSubRpm = times.copyOfRange(rpmStartIdx, uniformLen)
+        val respDuration = timeSubRpm.last() - timeSubRpm.first()
+
+        val rrContactOk: Boolean
+        val rpm: Int?
+        val rpmStatus: RateStatus
+
+        if (respDuration < MIN_RESP_DURATION_SEC) {
+            // Durasi 4-6 detik: kanal RR masih menunggu akumulasi napas pertama
+            rrContactOk = true
+            rpm = null
+            rpmStatus = RateStatus.INVALID
+        } else {
+            val rmsY = computeRms(respSub)
+            if (rmsY < MIN_RESP_SIGNAL_RMS) {
+                if (hasLockedRespSignal) {
+                    // Pola napas sebelumnya sudah terkunci lalu menghilang -> indikasi apnea / bradipnea berat
+                    rrContactOk = true
+                    rpm = 0
+                    rpmStatus = RateStatus.BELOW_RANGE
+                } else {
+                    rrContactOk = false
+                    rpm = null
+                    rpmStatus = RateStatus.INVALID
+                }
+            } else {
+                rrContactOk = true
+                val rrResult = computeRespirationRate(respSub, timeSubRpm, rmsY)
+                rpm = rrResult.first
+                rpmStatus = rrResult.second
+            }
+        }
+
+        // Jika kedua kanal sama-sama kehilangan sinyal kontak dada
+        if (!hrContactOk && !rrContactOk) {
             return ProcessResult(
                 quality = SignalQuality.LOW_SIGNAL_OR_NO_CONTACT,
                 durationSec = durationSec,
@@ -204,14 +261,6 @@ class SignalProcessor(private val maxSamples: Int = 2500) {
                 rpmStatus = RateStatus.INVALID
             )
         }
-
-        val (bpm, bpmStatus) = computeHeartRate(scgSub, timeSub, fs)
-
-        // 3. Bandpass zero-phase (0.08 - 1.1 Hz) untuk kanal respirasi sumbu-Y
-        val respHp = applyZeroPhaseButterworth2ndOrder(yCentered, fs, RESP_HPF_CUTOFF_HZ, highPass = true)
-        val respFiltered = applyZeroPhaseButterworth2ndOrder(respHp, fs, RESP_LPF_CUTOFF_HZ, highPass = false)
-
-        val (rpm, rpmStatus) = computeRespirationRate(respFiltered, times, latestTime)
 
         return ProcessResult(
             quality = SignalQuality.GOOD,
@@ -223,13 +272,51 @@ class SignalProcessor(private val maxSamples: Int = 2500) {
         )
     }
 
+    private fun resampleUniform(
+        rawTimes: DoubleArray,
+        rawValues: DoubleArray,
+        targetTimes: DoubleArray
+    ): DoubleArray {
+        val result = DoubleArray(targetTimes.size)
+        var srcIdx = 0
+        val maxSrcIdx = rawTimes.lastIndex
+
+        for (i in targetTimes.indices) {
+            val t = targetTimes[i]
+            while (srcIdx < maxSrcIdx - 1 && rawTimes[srcIdx + 1] < t) {
+                srcIdx++
+            }
+            val t0 = rawTimes[srcIdx]
+            val t1 = rawTimes[srcIdx + 1]
+            val dt = t1 - t0
+            result[i] = if (dt <= 1e-9) {
+                rawValues[srcIdx]
+            } else {
+                val alpha = ((t - t0) / dt).coerceIn(0.0, 1.0)
+                rawValues[srcIdx] + alpha * (rawValues[srcIdx + 1] - rawValues[srcIdx])
+            }
+        }
+        return result
+    }
+
+    private fun computeRms(signal: DoubleArray): Double {
+        if (signal.isEmpty()) return 0.0
+        val mean = signal.average()
+        var sumSq = 0.0
+        for (v in signal) {
+            val d = v - mean
+            sumSq += d * d
+        }
+        return sqrt(sumSq / signal.size)
+    }
+
     private fun computeHeartRate(
         scgSub: DoubleArray,
         timeSub: DoubleArray,
         fs: Double
     ): Pair<Int?, RateStatus> {
         // Ekstraksi amplop energi SCG: kuadratkan sinyal lalu haluskan dengan LPF 3.2 Hz
-        // agar kompleks sistolik (S1) menjadi satu puncak tunggal dan meredam sub-puncak diastolik (S2)
+        // agar kompleks sistolik (S1/AO) menjadi satu puncak tunggal dan meredam sub-puncak diastolik (S2)
         val squaredEnergy = DoubleArray(scgSub.size) { scgSub[it] * scgSub[it] }
         val envelope = applyZeroPhaseButterworth2ndOrder(
             squaredEnergy,
@@ -251,7 +338,6 @@ class SignalProcessor(private val maxSamples: Int = 2500) {
             val prev = envelope[i - 1]
             val curr = envelope[i]
             val next = envelope[i + 1]
-
             if (curr > threshold && curr >= prev && curr > next) {
                 val t = timeSub[i]
                 if (peakTimes.isEmpty() || (t - peakTimes.last()) >= minPeakDistanceSec) {
@@ -305,61 +391,36 @@ class SignalProcessor(private val maxSamples: Int = 2500) {
     }
 
     private fun computeRespirationRate(
-        respFiltered: DoubleArray,
-        times: DoubleArray,
-        latestTime: Double
+        respSub: DoubleArray,
+        timeSub: DoubleArray,
+        rmsY: Double
     ): Pair<Int?, RateStatus> {
-        val rpmStartTime = latestTime - RPM_SUBWINDOW_SEC
-        var startIdx = 0
-        while (startIdx < times.size && times[startIdx] < rpmStartTime) {
-            startIdx++
-        }
-
-        val subLen = times.size - startIdx
-        if (subLen < 15) return Pair(null, RateStatus.INVALID)
-
-        val respDuration = times.last() - times[startIdx]
-        if (respDuration < MIN_RESP_DURATION_SEC) {
-            return Pair(null, RateStatus.INVALID)
-        }
-
-        val respSub = respFiltered.copyOfRange(startIdx, times.size)
-        val timeSub = times.copyOfRange(startIdx, times.size)
-
-        val meanY = respSub.average()
-        var sumSqY = 0.0
-        for (v in respSub) {
-            val d = v - meanY
-            sumSqY += d * d
-        }
-        val rmsY = sqrt(sumSqY / respSub.size)
-
-        if (rmsY < MIN_RESP_SIGNAL_RMS) {
-            return if (hasLockedRespSignal) {
-                // Sinyal napas sebelumnya sudah terkunci lalu menghilang -> indikasi bradipnea / apnea
-                Pair(0, RateStatus.BELOW_RANGE)
-            } else {
-                Pair(null, RateStatus.INVALID)
-            }
-        }
-
         val sortedResp = respSub.sortedArray()
         val medianY = sortedResp[sortedResp.size / 2]
         val p85Y = sortedResp[(sortedResp.size * 0.85).toInt().coerceIn(0, sortedResp.lastIndex)]
-        val threshold = medianY + max(0.40 * (p85Y - medianY), 0.45 * rmsY)
+        val threshold = medianY + max(0.35 * (p85Y - medianY), 0.40 * rmsY)
+        val minProminence = 0.35 * rmsY
 
         val minBreathDistanceSec = 60.0 / MAX_VALID_RPM
         val breathTimes = mutableListOf<Double>()
+        var lastPeakIdx = 0
 
         for (i in 1 until respSub.size - 1) {
             val prev = respSub[i - 1]
             val curr = respSub[i]
             val next = respSub[i + 1]
-
             if (curr > threshold && curr >= prev && curr > next) {
-                val t = timeSub[i]
-                if (breathTimes.isEmpty() || (t - breathTimes.last()) >= minBreathDistanceSec) {
-                    breathTimes.add(t)
+                // Validasi prominence puncak terhadap lembah sebelumnya agar riak jantung tidak terhitung
+                var valleyMin = curr
+                for (j in lastPeakIdx until i) {
+                    if (respSub[j] < valleyMin) valleyMin = respSub[j]
+                }
+                if ((curr - valleyMin) >= minProminence) {
+                    val t = timeSub[i]
+                    if (breathTimes.isEmpty() || (t - breathTimes.last()) >= minBreathDistanceSec) {
+                        breathTimes.add(t)
+                        lastPeakIdx = i
+                    }
                 }
             }
         }
@@ -429,7 +490,6 @@ class SignalProcessor(private val maxSamples: Int = 2500) {
         highPass: Boolean
     ): DoubleArray {
         if (input.size < 4) return input.copyOf()
-
         val padLen = minOf(input.size - 1, (3.0 * fs).roundToInt().coerceAtLeast(4))
         val padded = DoubleArray(input.size + 2 * padLen)
 
@@ -438,12 +498,10 @@ class SignalProcessor(private val maxSamples: Int = 2500) {
         for (i in 0 until padLen) {
             padded[i] = 2.0 * firstVal - input[padLen - i]
         }
-
         // Sinyal utama
         for (i in input.indices) {
             padded[padLen + i] = input[i]
         }
-
         // Pencerminan tepi kanan (odd reflection)
         val lastVal = input.last()
         val lastIdx = input.lastIndex
