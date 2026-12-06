@@ -17,32 +17,30 @@
         android:text="@string/instruksi_ukur"
         android:textAlignment="center"
         android:textColor="#131199"
-        android:textSize="15sp"
+        android:textSize="14sp"
         android:textStyle="bold"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintHorizontal_bias="0.0"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintVertical_bias="0.167" />
+        app:layout_constraintVertical_bias="0.05" />
 
     <TextView
         android:id="@+id/tv_status"
-        android:paddingHorizontal="16dp"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:fontFamily="courier"
+        android:paddingHorizontal="12dp"
         android:text="@string/status_siap"
         android:textAlignment="center"
         android:textColor="#131199"
-        android:textSize="24sp"
+        android:textSize="21sp"
         android:textStyle="bold"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintHorizontal_bias="0.497"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintVertical_bias="0.271" />
+        app:layout_constraintVertical_bias="0.16" />
 
     <LinearLayout
         android:id="@+id/layout_hasil_vital"
@@ -54,7 +52,7 @@
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintVertical_bias="0.45">
+        app:layout_constraintVertical_bias="0.36">
 
         <TextView
             android:id="@+id/tv_label_hr"
@@ -63,6 +61,7 @@
             android:fontFamily="courier"
             android:text="@string/label_hr"
             android:textAlignment="center"
+            android:textColor="#131199"
             android:textSize="15sp"
             android:textStyle="bold" />
 
@@ -74,17 +73,18 @@
             android:text="@string/nilai_awal"
             android:textAlignment="center"
             android:textColor="#131199"
-            android:textSize="44sp"
+            android:textSize="40sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tv_label_rr"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="6dp"
             android:fontFamily="courier"
             android:text="@string/label_rr"
             android:textAlignment="center"
+            android:textColor="#131199"
             android:textSize="15sp"
             android:textStyle="bold" />
 
@@ -96,67 +96,164 @@
             android:text="@string/nilai_awal"
             android:textAlignment="center"
             android:textColor="#131199"
-            android:textSize="44sp"
+            android:textSize="40sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/layout_alarm_limits"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:orientation="horizontal"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintVertical_bias="0.565">
+
+        <Button
+            android:id="@+id/btn_low_minus"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:backgroundTint="#5679BA"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:padding="0dp"
+            android:text="-"
+            android:textColor="#FBFCD2"
+            android:textSize="22sp"
+            android:textStyle="bold"
+            app:cornerRadius="8dp" />
+
+        <TextView
+            android:id="@+id/tv_low_limit"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="6dp"
+            android:fontFamily="courier"
+            android:text="LOW: 50"
+            android:textColor="#131199"
+            android:textSize="16sp"
             android:textStyle="bold" />
 
+        <Button
+            android:id="@+id/btn_low_plus"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_marginEnd="14dp"
+            android:backgroundTint="#5679BA"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:padding="0dp"
+            android:text="+"
+            android:textColor="#FBFCD2"
+            android:textSize="17sp"
+            android:textStyle="bold"
+            app:cornerRadius="8dp" />
+
+        <Button
+            android:id="@+id/btn_high_minus"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:backgroundTint="#5679BA"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:padding="0dp"
+            android:text="-"
+            android:textColor="#FBFCD2"
+            android:textSize="22sp"
+            android:textStyle="bold"
+            app:cornerRadius="8dp" />
+
+        <TextView
+            android:id="@+id/tv_high_limit"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="6dp"
+            android:fontFamily="courier"
+            android:text="HIGH: 120"
+            android:textColor="#131199"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btn_high_plus"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:backgroundTint="#5679BA"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:padding="0dp"
+            android:text="+"
+            android:textColor="#FBFCD2"
+            android:textSize="17sp"
+            android:textStyle="bold"
+            app:cornerRadius="8dp" />
     </LinearLayout>
 
     <Button
         android:id="@+id/btn_rekam"
-        android:layout_width="307dp"
+        android:layout_width="280dp"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="12dp"
         android:backgroundTint="#5679BA"
         android:fontFamily="courier"
-        android:paddingVertical="15dp"
+        android:paddingVertical="14dp"
         android:text="@string/btn_rekam"
         android:textColor="#FBFCD2"
-        android:textSize="17sp"
+        android:textSize="22sp"
         android:textStyle="bold"
-        app:cornerRadius="7dp"
+        app:cornerRadius="11dp"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintVertical_bias="0.695" />
+        app:layout_constraintVertical_bias="0.69" />
 
     <Button
         android:id="@+id/btn_stop"
-        android:layout_width="307dp"
+        android:layout_width="280dp"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="12dp"
         android:backgroundTint="#8FA8CE"
         android:enabled="false"
         android:fontFamily="courier"
-        android:paddingVertical="15dp"
+        android:paddingVertical="14dp"
         android:text="@string/btn_stop"
         android:textColor="#FFFFFF"
-        android:textSize="17sp"
+        android:textSize="22sp"
         android:textStyle="bold"
-        app:cornerRadius="7dp"
+        app:cornerRadius="11dp"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintVertical_bias="0.788" />
+        app:layout_constraintVertical_bias="0.79" />
 
     <Button
         android:id="@+id/btn_reset"
-        android:layout_width="307dp"
+        android:layout_width="280dp"
         android:layout_height="wrap_content"
         android:backgroundTint="#EDFCFF"
         android:fontFamily="courier"
-        android:paddingVertical="15dp"
+        android:paddingVertical="14dp"
         android:text="@string/btn_reset"
         android:textColor="#5679BA"
-        android:textSize="17sp"
+        android:textSize="22sp"
         android:textStyle="bold"
-        app:cornerRadius="7dp"
+        app:cornerRadius="11dp"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintVertical_bias="0.864"
+        app:layout_constraintVertical_bias="0.89"
         app:strokeColor="#5679BA"
         app:strokeWidth="2.5dp" />
 
