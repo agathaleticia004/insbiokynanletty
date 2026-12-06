@@ -6,7 +6,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlin.math.tan
 
-class SignalProcessor(private val maxSamples: Int = 750) {
+class SignalProcessor(private val maxSamples: Int = 2500) {
 
     enum class SignalQuality {
         GOOD,
@@ -32,15 +32,18 @@ class SignalProcessor(private val maxSamples: Int = 750) {
     )
 
     companion object {
-        // Parameter kesesuaian ANSI/AAMI EC13:2002 (Klausul 4.2.7 & 4.2.8.4-4.2.8.6)
+        // Batas penyimpanan buffer berbasis waktu (detik) agar konsisten di 50 Hz maupun 100+ Hz
+        private const val MAX_BUFFER_DURATION_SEC = 25.0
+
+        // Parameter kesesuaian ANSI/AAMI EC13:2002 & IEC 60601-2-27 (Klausul 4.2.7 & 4.2.8.4-4.2.8.6)
         private const val MIN_VALID_BPM = 30
         private const val MAX_VALID_BPM = 200
-        private const val ANTI_ALIAS_MAX_BPM = 300          // Periode refrakter minimum 0,20 detik
-        private const val BPM_SUBWINDOW_SEC = 8.0           // Window evaluasi <= 10 detik untuk Time to Alarm
+        private const val REFRACTORY_MAX_BPM = 215 // Periode refrakter ~0,279 detik untuk mencegah double-counting S1/S2
+        private const val BPM_SUBWINDOW_SEC = 8.0   // Window evaluasi <= 10 detik untuk Time to Alarm
 
         // Parameter deteksi artefak gerakan & kualitas sinyal (Klausul 4.2 & 4.2.9.1)
         private const val MOTION_OVERLOAD_WINDOW_SEC = 4.0
-        private const val MOTION_OVERLOAD_THRESHOLD = 2.5   // m/s^2
+        private const val MOTION_OVERLOAD_THRESHOLD = 2.5 // m/s^2
         private const val MIN_HEART_SIGNAL_RMS = 0.015
         private const val MIN_WINDOW_DURATION_SEC = 4.0
 
@@ -51,11 +54,12 @@ class SignalProcessor(private val maxSamples: Int = 750) {
         private const val MAX_VALID_RPM = 60
         private const val MIN_RESP_SIGNAL_RMS = 0.008
 
-        // Frekuensi cutoff filter IIR Butterworth orde-2 (Hz)
+        // Frekuensi cutoff filter IIR Butterworth (Hz)
         private const val HEART_HPF_CUTOFF_HZ = 0.5
         private const val HEART_LPF_CUTOFF_HZ = 15.0
+        private const val HEART_ENVELOPE_LPF_HZ = 3.2 // LPF amplop energi SCG (~192 BPM)
         private const val RESP_HPF_CUTOFF_HZ = 0.08
-        private const val RESP_LPF_CUTOFF_HZ = 1.1          // Mendukung laju napas hingga 60 RPM (1,0 Hz)
+        private const val RESP_LPF_CUTOFF_HZ = 1.1   // Mendukung laju napas hingga 60 RPM (1,0 Hz)
     }
 
     private data class RawSample(
@@ -90,6 +94,9 @@ class SignalProcessor(private val maxSamples: Int = 750) {
                 rawY = rawY.toDouble()
             )
         )
+        while (samples.isNotEmpty() && (timestampSec - samples.first().timestampSec) > MAX_BUFFER_DURATION_SEC) {
+            samples.removeFirst()
+        }
         while (samples.size > maxSamples) {
             samples.removeFirst()
         }
@@ -124,15 +131,15 @@ class SignalProcessor(private val maxSamples: Int = 750) {
         val zRaw = DoubleArray(samples.size) { samples[it].rawZ }
         val yRaw = DoubleArray(samples.size) { samples[it].rawY }
 
-        // Hilangkan komponen DC awal (gravitasi statis) sebelum pemfilteran IIR
+        // Hilangkan komponen DC awal (gravitasi statis) sebelum pemfilteran
         val zMean = zRaw.average()
         val yMean = yRaw.average()
         val zCentered = DoubleArray(samples.size) { zRaw[it] - zMean }
         val yCentered = DoubleArray(samples.size) { yRaw[it] - yMean }
 
-        // 1. Filter dinamis untuk deteksi artefak gerakan (HPF 0.5 Hz pada sumbu-Z dan sumbu-Y)
-        val dynZ = applyButterworth2ndOrder(zCentered, fs, HEART_HPF_CUTOFF_HZ, highPass = true)
-        val dynY = applyButterworth2ndOrder(yCentered, fs, HEART_HPF_CUTOFF_HZ, highPass = true)
+        // 1. Filter dinamis zero-phase untuk deteksi artefak gerakan (HPF 0.5 Hz pada sumbu-Z dan sumbu-Y)
+        val dynZ = applyZeroPhaseButterworth2ndOrder(zCentered, fs, HEART_HPF_CUTOFF_HZ, highPass = true)
+        val dynY = applyZeroPhaseButterworth2ndOrder(yCentered, fs, HEART_HPF_CUTOFF_HZ, highPass = true)
 
         val latestTime = times.last()
         val overloadStart = latestTime - MOTION_OVERLOAD_WINDOW_SEC
@@ -153,15 +160,14 @@ class SignalProcessor(private val maxSamples: Int = 750) {
             }
         }
 
-        // 2. Bandpass IIR Butterworth orde-2 (0.5 - 15 Hz) untuk kanal SCG sumbu-Z
-        val scgFiltered = applyButterworth2ndOrder(dynZ, fs, HEART_LPF_CUTOFF_HZ, highPass = false)
+        // 2. Bandpass zero-phase (0.5 - 15 Hz) untuk kanal SCG sumbu-Z
+        val scgFiltered = applyZeroPhaseButterworth2ndOrder(dynZ, fs, HEART_LPF_CUTOFF_HZ, highPass = false)
 
         val bpmStartTime = latestTime - BPM_SUBWINDOW_SEC
         var bpmStartIdx = 0
         while (bpmStartIdx < times.size && times[bpmStartIdx] < bpmStartTime) {
             bpmStartIdx++
         }
-
         val bpmWindowLen = times.size - bpmStartIdx
         if (bpmWindowLen < 10) {
             return ProcessResult(
@@ -199,11 +205,12 @@ class SignalProcessor(private val maxSamples: Int = 750) {
             )
         }
 
-        val (bpm, bpmStatus) = computeHeartRate(scgSub, timeSub, meanSubZ, rmsZ)
+        val (bpm, bpmStatus) = computeHeartRate(scgSub, timeSub, fs)
 
-        // 3. Bandpass IIR Butterworth orde-2 (0.08 - 1.1 Hz) untuk kanal respirasi sumbu-Y
-        val respHp = applyButterworth2ndOrder(yCentered, fs, RESP_HPF_CUTOFF_HZ, highPass = true)
-        val respFiltered = applyButterworth2ndOrder(respHp, fs, RESP_LPF_CUTOFF_HZ, highPass = false)
+        // 3. Bandpass zero-phase (0.08 - 1.1 Hz) untuk kanal respirasi sumbu-Y
+        val respHp = applyZeroPhaseButterworth2ndOrder(yCentered, fs, RESP_HPF_CUTOFF_HZ, highPass = true)
+        val respFiltered = applyZeroPhaseButterworth2ndOrder(respHp, fs, RESP_LPF_CUTOFF_HZ, highPass = false)
+
         val (rpm, rpmStatus) = computeRespirationRate(respFiltered, times, latestTime)
 
         return ProcessResult(
@@ -219,17 +226,31 @@ class SignalProcessor(private val maxSamples: Int = 750) {
     private fun computeHeartRate(
         scgSub: DoubleArray,
         timeSub: DoubleArray,
-        meanZ: Double,
-        rmsZ: Double
+        fs: Double
     ): Pair<Int?, RateStatus> {
-        val minPeakDistanceSec = 60.0 / ANTI_ALIAS_MAX_BPM
-        val threshold = meanZ + max(0.65 * rmsZ, MIN_HEART_SIGNAL_RMS * 0.5)
+        // Ekstraksi amplop energi SCG: kuadratkan sinyal lalu haluskan dengan LPF 3.2 Hz
+        // agar kompleks sistolik (S1) menjadi satu puncak tunggal dan meredam sub-puncak diastolik (S2)
+        val squaredEnergy = DoubleArray(scgSub.size) { scgSub[it] * scgSub[it] }
+        val envelope = applyZeroPhaseButterworth2ndOrder(
+            squaredEnergy,
+            fs,
+            HEART_ENVELOPE_LPF_HZ,
+            highPass = false
+        )
+
+        val sortedEnv = envelope.sortedArray()
+        val medianEnv = sortedEnv[sortedEnv.size / 2]
+        val p85Env = sortedEnv[(sortedEnv.size * 0.85).toInt().coerceIn(0, sortedEnv.lastIndex)]
+        val minEnergyFloor = (MIN_HEART_SIGNAL_RMS * MIN_HEART_SIGNAL_RMS) * 0.5
+        val threshold = medianEnv + max(0.35 * (p85Env - medianEnv), minEnergyFloor)
+
+        val minPeakDistanceSec = 60.0 / REFRACTORY_MAX_BPM
         val peakTimes = mutableListOf<Double>()
 
-        for (i in 1 until scgSub.size - 1) {
-            val prev = scgSub[i - 1]
-            val curr = scgSub[i]
-            val next = scgSub[i + 1]
+        for (i in 1 until envelope.size - 1) {
+            val prev = envelope[i - 1]
+            val curr = envelope[i]
+            val next = envelope[i + 1]
 
             if (curr > threshold && curr >= prev && curr > next) {
                 val t = timeSub[i]
@@ -263,8 +284,7 @@ class SignalProcessor(private val maxSamples: Int = 750) {
             }
         }
 
-        val rawBpm = (60.0 / intervals.average()).roundToInt()
-
+        val rawBpm = (60.0 / median(intervals)).roundToInt()
         return when {
             rawBpm < MIN_VALID_BPM -> {
                 if (hasLockedHeartSignal) {
@@ -323,8 +343,12 @@ class SignalProcessor(private val maxSamples: Int = 750) {
             }
         }
 
+        val sortedResp = respSub.sortedArray()
+        val medianY = sortedResp[sortedResp.size / 2]
+        val p85Y = sortedResp[(sortedResp.size * 0.85).toInt().coerceIn(0, sortedResp.lastIndex)]
+        val threshold = medianY + max(0.40 * (p85Y - medianY), 0.45 * rmsY)
+
         val minBreathDistanceSec = 60.0 / MAX_VALID_RPM
-        val threshold = meanY + 0.5 * rmsY
         val breathTimes = mutableListOf<Double>()
 
         for (i in 1 until respSub.size - 1) {
@@ -364,8 +388,7 @@ class SignalProcessor(private val maxSamples: Int = 750) {
             }
         }
 
-        val rawRpm = (60.0 / intervals.average()).roundToInt()
-
+        val rawRpm = (60.0 / median(intervals)).roundToInt()
         return when {
             rawRpm < MIN_VALID_RPM -> {
                 if (hasLockedRespSignal) {
@@ -385,10 +408,62 @@ class SignalProcessor(private val maxSamples: Int = 750) {
         }
     }
 
+    private fun median(values: List<Double>): Double {
+        val sorted = values.sorted()
+        val mid = sorted.size / 2
+        return if (sorted.size % 2 == 0) {
+            (sorted[mid - 1] + sorted[mid]) / 2.0
+        } else {
+            sorted[mid]
+        }
+    }
+
     /**
-     * Filter IIR Butterworth orde-2 (Direct Form II Transposed).
+     * Filter IIR Butterworth orde-2 Zero-Phase (forward-backward) dengan odd-reflective edge padding
+     * untuk menghilangkan pergeseran fasa dan menekan transien awal filter.
      */
-    private fun applyButterworth2ndOrder(
+    private fun applyZeroPhaseButterworth2ndOrder(
+        input: DoubleArray,
+        fs: Double,
+        cutoffHz: Double,
+        highPass: Boolean
+    ): DoubleArray {
+        if (input.size < 4) return input.copyOf()
+
+        val padLen = minOf(input.size - 1, (3.0 * fs).roundToInt().coerceAtLeast(4))
+        val padded = DoubleArray(input.size + 2 * padLen)
+
+        // Pencerminan tepi kiri (odd reflection)
+        val firstVal = input[0]
+        for (i in 0 until padLen) {
+            padded[i] = 2.0 * firstVal - input[padLen - i]
+        }
+
+        // Sinyal utama
+        for (i in input.indices) {
+            padded[padLen + i] = input[i]
+        }
+
+        // Pencerminan tepi kanan (odd reflection)
+        val lastVal = input.last()
+        val lastIdx = input.lastIndex
+        for (i in 0 until padLen) {
+            padded[padLen + input.size + i] = 2.0 * lastVal - input[lastIdx - 1 - i]
+        }
+
+        val forward = runButterworth2ndOrder(padded, fs, cutoffHz, highPass)
+        forward.reverse()
+        val backward = runButterworth2ndOrder(forward, fs, cutoffHz, highPass)
+        backward.reverse()
+
+        return backward.copyOfRange(padLen, padLen + input.size)
+    }
+
+    /**
+     * Filter IIR Butterworth orde-2 satu arah (Direct Form II Transposed)
+     * dengan inisialisasi state steady-state pada sampel awal.
+     */
+    private fun runButterworth2ndOrder(
         input: DoubleArray,
         fs: Double,
         cutoffHz: Double,
@@ -418,8 +493,12 @@ class SignalProcessor(private val maxSamples: Int = 750) {
         val a1 = 2.0 * (k2 - 1.0) * norm
         val a2 = (1.0 - k / q + k2) * norm
 
-        var z1 = 0.0
-        var z2 = 0.0
+        // Inisialisasi state steady-state untuk nilai input[0] agar tidak terjadi lonjakan step
+        val x0 = input[0]
+        val y0 = if (highPass) 0.0 else x0
+        var z2 = b2 * x0 - a2 * y0
+        var z1 = b1 * x0 - a1 * y0 + z2
+
         for (i in input.indices) {
             val x = input[i]
             val y = b0 * x + z1

@@ -46,7 +46,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         // Durasi pembungkaman sementara (Audio Pause/Silence <= 120 detik sesuai EC13 & IEC 60601-1-8)
         private const val ALARM_SILENCE_DURATION_MS = 60_000L
         private const val VISUAL_BLINK_INTERVAL_MS = 500L
-        private const val ALARM_VOLUME = 0.26f
+        private const val ALARM_VOLUME = 0.30f
 
         // Posisi vertikal tv_status
         private const val STATUS_BIAS_NORMAL = 0.16f
@@ -84,7 +84,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
     private var isRecording = false
     private var startTimestampNs: Long = 0L
-    private val signalProcessor = SignalProcessor(maxSamples = 750)
+    private val signalProcessor = SignalProcessor(maxSamples = 2500)
     private var lastUpdateSec: Double = 0.0
 
     // Batas alarm HR aktif (default 50 - 120 BPM)
