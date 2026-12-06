@@ -517,7 +517,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         if (isAlarmSilenced) {
             tvStatus.text = String.format(
                 Locale.US,
-                "%s\n[ALARM DI-MUTE : (%ds)]",
+                "%s\n[ALARM DI-MUTE]\n Alarm akan mati dalam %ds",
                 activeAlarmLabel,
                 muteSecondsRemaining
             )
