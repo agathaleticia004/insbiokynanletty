@@ -1,6 +1,5 @@
 package com.example.hrrateget
 
-import kotlin.math.ceil
 import android.content.res.ColorStateList
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -9,6 +8,7 @@ import android.hardware.SensorManager
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.os.Bundle
+import android.os.CountDownTimer
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -24,18 +24,26 @@ import androidx.core.graphics.toColorInt
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import java.util.Locale
+import kotlin.math.ceil
 
 class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
     companion object {
-        // Rentang penyesuaian batas alarm dewasa sesuai ANSI/AAMI EC13:2002 Klausul 4.2.8.1 - 4.2.8.2
+        // Rentang penyesuaian batas alarm HR dewasa (ANSI/AAMI EC13:2002 Klausul 4.2.8.1 - 4.2.8.2)
         private const val MIN_ALLOWED_LOW_LIMIT = 30
         private const val MAX_ALLOWED_LOW_LIMIT = 100
         private const val MIN_ALLOWED_HIGH_LIMIT = 100
         private const val MAX_ALLOWED_HIGH_LIMIT = 200
         private const val ALARM_LIMIT_STEP = 5
 
-        // Durasi pembungkaman sementara (Audio Pause/Silence <= 120 detik sesuai Klausul 4.2.8.3)
+        // Rentang penyesuaian batas alarm RR dewasa (acuan monitor pasien IEC 60601-2-49)
+        private const val MIN_ALLOWED_RR_LOW_LIMIT = 4
+        private const val MAX_ALLOWED_RR_LOW_LIMIT = 30
+        private const val MIN_ALLOWED_RR_HIGH_LIMIT = 10
+        private const val MAX_ALLOWED_RR_HIGH_LIMIT = 60
+        private const val RR_ALARM_LIMIT_STEP = 1
+
+        // Durasi pembungkaman sementara (Audio Pause/Silence <= 120 detik sesuai EC13 & IEC 60601-1-8)
         private const val ALARM_SILENCE_DURATION_MS = 60_000L
         private const val VISUAL_BLINK_INTERVAL_MS = 500L
         private const val ALARM_VOLUME = 0.26f
@@ -51,7 +59,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
     private lateinit var tvHasilBpm: TextView
     private lateinit var tvHasilRpm: TextView
 
-    // Kontrol batas alarm fisiologis
+    // Kontrol batas alarm HR
     private lateinit var tvLowLimit: TextView
     private lateinit var btnLowMinus: Button
     private lateinit var btnLowPlus: Button
@@ -59,9 +67,19 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
     private lateinit var btnHighMinus: Button
     private lateinit var btnHighPlus: Button
 
+    // Kontrol batas alarm RR
+    private lateinit var tvRrLowLimit: TextView
+    private lateinit var btnRrLowMinus: Button
+    private lateinit var btnRrLowPlus: Button
+    private lateinit var tvRrHighLimit: TextView
+    private lateinit var btnRrHighMinus: Button
+    private lateinit var btnRrHighPlus: Button
+
     private lateinit var btnRekam: Button
     private lateinit var btnStop: Button
     private lateinit var btnReset: Button
+    private var rekamDefaultBgTint: ColorStateList? = null
+    private var rekamDefaultTextColors: ColorStateList? = null
 
     private lateinit var sensorManager: SensorManager
     private var accelerometer: Sensor? = null
@@ -71,16 +89,21 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
     private val signalProcessor = SignalProcessor(maxSamples = 750)
     private var lastUpdateSec: Double = 0.0
 
-    // Batas alarm aktif (default 50 - 120 BPM, dapat disesuaikan pengguna)
+    // Batas alarm HR aktif (default 50 - 120 BPM)
     private var lowHrAlarmLimit = 50
     private var highHrAlarmLimit = 120
 
-    // Komponen Sistem Alarm (ANSI/AAMI EC13:2002 Klausul 4.2.8)
+    // Batas alarm RR aktif (default 10 - 25 RPM)
+    private var lowRrAlarmLimit = 10
+    private var highRrAlarmLimit = 25
+
+    // Komponen Sistem Alarm (EC13 Klausul 4.2.8 & IEC 60601-1-8)
     private var mediaPlayer: MediaPlayer? = null
     private var isAlarmActive = false
+    private var isHrAlarmActive = false
+    private var isRrAlarmActive = false
     private var isAlarmSilenced = false
-    private var silenceEndTimeMs = 0L
-    private var muteCountDownTimer: android.os.CountDownTimer? = null
+    private var muteCountDownTimer: CountDownTimer? = null
     private var muteSecondsRemaining = 0
     private var activeAlarmLabel = ""
     private var blinkState = false
@@ -90,11 +113,25 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         override fun run() {
             if (!isAlarmActive) {
                 tvHasilBpm.alpha = 1.0f
+                tvHasilRpm.alpha = 1.0f
                 return
             }
             blinkState = !blinkState
-            tvHasilBpm.alpha = if (blinkState) 1.0f else 0.35f
+            val alphaVal = if (blinkState) 1.0f else 0.35f
+            tvHasilBpm.alpha = if (isHrAlarmActive) alphaVal else 1.0f
+            tvHasilRpm.alpha = if (isRrAlarmActive) alphaVal else 1.0f
             uiHandler.postDelayed(this, VISUAL_BLINK_INTERVAL_MS)
+        }
+    }
+
+    private fun setBtnRekamEnabled(enabled: Boolean) {
+        btnRekam.isEnabled = enabled
+        if (enabled) {
+            btnRekam.backgroundTintList = ColorStateList.valueOf("#5679BA".toColorInt())
+            btnRekam.setTextColor("#FBFCD2".toColorInt())
+        } else {
+            btnRekam.backgroundTintList = ColorStateList.valueOf("#8FA8CE".toColorInt())
+            btnRekam.setTextColor("#FFFFFF".toColorInt())
         }
     }
 
@@ -122,23 +159,48 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         btnHighMinus = findViewById(R.id.btn_high_minus)
         btnHighPlus = findViewById(R.id.btn_high_plus)
 
+        tvRrLowLimit = findViewById(R.id.tv_rr_low_limit)
+        btnRrLowMinus = findViewById(R.id.btn_rr_low_minus)
+        btnRrLowPlus = findViewById(R.id.btn_rr_low_plus)
+        tvRrHighLimit = findViewById(R.id.tv_rr_high_limit)
+        btnRrHighMinus = findViewById(R.id.btn_rr_high_minus)
+        btnRrHighPlus = findViewById(R.id.btn_rr_high_plus)
+
         btnRekam = findViewById(R.id.btn_rekam)
         btnStop = findViewById(R.id.btn_stop)
         btnReset = findViewById(R.id.btn_reset)
 
+        rekamDefaultBgTint = btnRekam.backgroundTintList
+        rekamDefaultTextColors = btnRekam.textColors
+
         perbaruiTampilanBatasAlarm()
 
+        // Listener kontrol batas HR
         btnLowMinus.setOnClickListener {
-            ubahBatasAlarm(deltaLow = -ALARM_LIMIT_STEP, deltaHigh = 0)
+            ubahBatasHrAlarm(deltaLow = -ALARM_LIMIT_STEP, deltaHigh = 0)
         }
         btnLowPlus.setOnClickListener {
-            ubahBatasAlarm(deltaLow = ALARM_LIMIT_STEP, deltaHigh = 0)
+            ubahBatasHrAlarm(deltaLow = ALARM_LIMIT_STEP, deltaHigh = 0)
         }
         btnHighMinus.setOnClickListener {
-            ubahBatasAlarm(deltaLow = 0, deltaHigh = -ALARM_LIMIT_STEP)
+            ubahBatasHrAlarm(deltaLow = 0, deltaHigh = -ALARM_LIMIT_STEP)
         }
         btnHighPlus.setOnClickListener {
-            ubahBatasAlarm(deltaLow = 0, deltaHigh = ALARM_LIMIT_STEP)
+            ubahBatasHrAlarm(deltaLow = 0, deltaHigh = ALARM_LIMIT_STEP)
+        }
+
+        // Listener kontrol batas RR
+        btnRrLowMinus.setOnClickListener {
+            ubahBatasRrAlarm(deltaLow = -RR_ALARM_LIMIT_STEP, deltaHigh = 0)
+        }
+        btnRrLowPlus.setOnClickListener {
+            ubahBatasRrAlarm(deltaLow = RR_ALARM_LIMIT_STEP, deltaHigh = 0)
+        }
+        btnRrHighMinus.setOnClickListener {
+            ubahBatasRrAlarm(deltaLow = 0, deltaHigh = -RR_ALARM_LIMIT_STEP)
+        }
+        btnRrHighPlus.setOnClickListener {
+            ubahBatasRrAlarm(deltaLow = 0, deltaHigh = RR_ALARM_LIMIT_STEP)
         }
 
         sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
@@ -150,7 +212,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
                 "Sensor akselerometer tidak ditemukan pada perangkat ini",
                 Toast.LENGTH_LONG
             ).show()
-            btnRekam.isEnabled = false
+            setBtnRekamEnabled(false)
         }
 
         tvStatus.setOnClickListener {
@@ -185,10 +247,11 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             tvHasilBpm.text = getString(R.string.nilai_awal)
             tvHasilBpm.setTextColor("#131199".toColorInt())
             tvHasilRpm.text = getString(R.string.nilai_awal)
+            tvHasilRpm.setTextColor("#131199".toColorInt())
         }
     }
 
-    private fun ubahBatasAlarm(deltaLow: Int, deltaHigh: Int) {
+    private fun ubahBatasHrAlarm(deltaLow: Int, deltaHigh: Int) {
         if (deltaLow != 0) {
             lowHrAlarmLimit = (lowHrAlarmLimit + deltaLow)
                 .coerceIn(MIN_ALLOWED_LOW_LIMIT, minOf(MAX_ALLOWED_LOW_LIMIT, highHrAlarmLimit))
@@ -204,9 +267,27 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    private fun ubahBatasRrAlarm(deltaLow: Int, deltaHigh: Int) {
+        if (deltaLow != 0) {
+            lowRrAlarmLimit = (lowRrAlarmLimit + deltaLow)
+                .coerceIn(MIN_ALLOWED_RR_LOW_LIMIT, minOf(MAX_ALLOWED_RR_LOW_LIMIT, highRrAlarmLimit))
+        }
+        if (deltaHigh != 0) {
+            highRrAlarmLimit = (highRrAlarmLimit + deltaHigh)
+                .coerceIn(maxOf(MIN_ALLOWED_RR_HIGH_LIMIT, lowRrAlarmLimit), MAX_ALLOWED_RR_HIGH_LIMIT)
+        }
+        perbaruiTampilanBatasAlarm()
+
+        if (signalProcessor.getWindowDuration() >= 4.0) {
+            perbaruiTampilanVital(isFinal = !isRecording)
+        }
+    }
+
     private fun perbaruiTampilanBatasAlarm() {
-        tvLowLimit.text = String.format(Locale.US, "LOW: %d", lowHrAlarmLimit)
-        tvHighLimit.text = String.format(Locale.US, "HIGH: %d", highHrAlarmLimit)
+        tvLowLimit.text = String.format(Locale.US, "HR LOW: %d", lowHrAlarmLimit)
+        tvHighLimit.text = String.format(Locale.US, "HR HIGH: %d", highHrAlarmLimit)
+        tvRrLowLimit.text = String.format(Locale.US, "RR LOW: %d", lowRrAlarmLimit)
+        tvRrHighLimit.text = String.format(Locale.US, "RR HIGH: %d", highRrAlarmLimit)
     }
 
     private fun mulaiPerekamanSensor() {
@@ -227,8 +308,9 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             tvHasilBpm.text = getString(R.string.nilai_awal)
             tvHasilBpm.setTextColor("#131199".toColorInt())
             tvHasilRpm.text = getString(R.string.nilai_awal)
+            tvHasilRpm.setTextColor("#131199".toColorInt())
 
-            btnRekam.isEnabled = false
+            setBtnRekamEnabled(false)
             btnStop.isEnabled = true
             btnStop.backgroundTintList = ColorStateList.valueOf("#8053A3".toColorInt())
             btnStop.setTextColor("#FBFCD2".toColorInt())
@@ -251,7 +333,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             hentikanAlarm()
         }
 
-        btnRekam.isEnabled = true
+        setBtnRekamEnabled(true)
         btnStop.isEnabled = false
         btnStop.backgroundTintList = ColorStateList.valueOf("#8FA8CE".toColorInt())
         btnStop.setTextColor("#FFFFFF".toColorInt())
@@ -299,7 +381,6 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
                     result.quality == SignalProcessor.SignalQuality.LOW_SIGNAL_OR_NO_CONTACT ||
                     result.quality == SignalProcessor.SignalQuality.INSUFFICIENT_DATA
 
-        // Saat pengukuran dihentikan (Stop ditekan -> isFinal = true) dan data tidak valid/bermasalah
         if (isFinal && isSinyalBermasalah) {
             hentikanAlarm()
             tvInstruksi.visibility = View.INVISIBLE
@@ -309,7 +390,6 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             return
         }
 
-// 1. Kondisi Overload / Artefak Gerakan saat masih merekam
         if (result.quality == SignalProcessor.SignalQuality.MOTION_ARTIFACT_OVERLOAD) {
             hentikanAlarm()
             tvInstruksi.visibility = View.INVISIBLE
@@ -319,7 +399,6 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             return
         }
 
-        // 2. Kondisi Sinyal Lemah / Belum Kontak Dada Awal saat masih merekam
         if (result.quality == SignalProcessor.SignalQuality.LOW_SIGNAL_OR_NO_CONTACT) {
             hentikanAlarm()
             tvInstruksi.visibility = View.INVISIBLE
@@ -331,7 +410,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
         setVitalVisibility(true)
 
-        // 3. Format BPM sesuai EC13 Klausul 4.2.7 (30 - 200 BPM & clamping out-of-range)
+        // Format BPM sesuai EC13 Klausul 4.2.7 (30 - 200 BPM & clamping out-of-range)
         val bpmText = when (result.bpmStatus) {
             SignalProcessor.RateStatus.NORMAL -> result.bpm?.toString() ?: getString(R.string.nilai_awal)
             SignalProcessor.RateStatus.BELOW_RANGE -> "<30"
@@ -339,26 +418,46 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             SignalProcessor.RateStatus.INVALID -> getString(R.string.nilai_awal)
         }
         tvHasilBpm.text = bpmText
-        tvHasilRpm.text = result.rpm?.toString() ?: getString(R.string.nilai_awal)
 
-        // 4. Evaluasi Batas Alarm Fisiologis (EC13 Klausul 4.2.8.1 - 4.2.8.2)
+        // Format RPM sesuai monitor dewasa (4 - 60 RPM & clamping out-of-range)
+        val rpmText = when (result.rpmStatus) {
+            SignalProcessor.RateStatus.NORMAL -> result.rpm?.toString() ?: getString(R.string.nilai_awal)
+            SignalProcessor.RateStatus.BELOW_RANGE -> "<4"
+            SignalProcessor.RateStatus.ABOVE_RANGE -> ">60"
+            SignalProcessor.RateStatus.INVALID -> getString(R.string.nilai_awal)
+        }
+        tvHasilRpm.text = rpmText
+
+        // Evaluasi Batas Alarm HR
         val bpmVal = result.bpm
-        val isLowAlarm = result.bpmStatus == SignalProcessor.RateStatus.BELOW_RANGE ||
+        val isHrLowAlarm = result.bpmStatus == SignalProcessor.RateStatus.BELOW_RANGE ||
                 (bpmVal != null && bpmVal < lowHrAlarmLimit)
-        val isHighAlarm = result.bpmStatus == SignalProcessor.RateStatus.ABOVE_RANGE ||
+        val isHrHighAlarm = result.bpmStatus == SignalProcessor.RateStatus.ABOVE_RANGE ||
                 (bpmVal != null && bpmVal > highHrAlarmLimit)
+        val hrAlarm = isHrLowAlarm || isHrHighAlarm
 
-        if (isLowAlarm || isHighAlarm) {
-            val label = if (isHighAlarm) {
-                "HR TERLALU TINGGI!"
-            } else {
-                "HR TERLALU RENDAH!"
+        // Evaluasi Batas Alarm RR
+        val rpmVal = result.rpm
+        val isRrLowAlarm = result.rpmStatus == SignalProcessor.RateStatus.BELOW_RANGE ||
+                (rpmVal != null && rpmVal < lowRrAlarmLimit)
+        val isRrHighAlarm = result.rpmStatus == SignalProcessor.RateStatus.ABOVE_RANGE ||
+                (rpmVal != null && rpmVal > highRrAlarmLimit)
+        val rrAlarm = isRrLowAlarm || isRrHighAlarm
+
+        if (hrAlarm || rrAlarm) {
+            val label = when {
+                hrAlarm && rrAlarm -> "HR DAN RR DI LUAR BATAS!"
+                isHrHighAlarm -> "HR TERLALU TINGGI!"
+                isHrLowAlarm -> "HR TERLALU RENDAH!"
+                isRrHighAlarm -> "RR TERLALU TINGGI!"
+                else -> "RR TERLALU RENDAH!"
             }
-            aktifkanAlarm(label)
+            aktifkanAlarm(label = label, hrTriggered = hrAlarm, rrTriggered = rrAlarm)
         } else {
             hentikanAlarm()
             tvInstruksi.visibility = View.VISIBLE
             tvHasilBpm.setTextColor("#131199".toColorInt())
+            tvHasilRpm.setTextColor("#131199".toColorInt())
             if (!isFinal) {
                 tvStatus.text = getString(R.string.status_merekam)
             } else {
@@ -371,14 +470,16 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             "VITAL_CALC",
             String.format(
                 Locale.US,
-                "Final=%b | Quality=%s | Durasi=%.1fs | BPM=%s | RPM=%s | Limits=%d-%d | Alarm=%b",
+                "Final=%b | Quality=%s | Durasi=%.1fs | BPM=%s (%d-%d) | RPM=%s (%d-%d) | Alarm=%b",
                 isFinal,
                 result.quality,
                 result.durationSec,
                 bpmText,
-                result.rpm?.toString() ?: "null",
                 lowHrAlarmLimit,
                 highHrAlarmLimit,
+                rpmText,
+                lowRrAlarmLimit,
+                highRrAlarmLimit,
                 isAlarmActive
             )
         )
@@ -386,17 +487,25 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         if (isFinal && result.durationSec < 4.0) {
             Toast.makeText(
                 this,
-                "Rekam minimal 5-10 detik agar detak jantung & napas terbaca akurat",
+                "Rekam selama minimal 5-10 detik agar detak jantung dan napas terbaca dengan akurat.",
                 Toast.LENGTH_SHORT
             ).show()
         }
     }
 
-    private fun aktifkanAlarm(label: String) {
+    private fun aktifkanAlarm(label: String, hrTriggered: Boolean, rrTriggered: Boolean) {
         activeAlarmLabel = label
+        isHrAlarmActive = hrTriggered
+        isRrAlarmActive = rrTriggered
+
         tvInstruksi.visibility = View.INVISIBLE
         setStatusVerticalBias(STATUS_BIAS_ALARM)
-        tvHasilBpm.setTextColor("#CC005D".toColorInt())
+
+        tvHasilBpm.setTextColor(if (hrTriggered) "#CC005D".toColorInt() else "#131199".toColorInt())
+        tvHasilRpm.setTextColor(if (rrTriggered) "#CC005D".toColorInt() else "#131199".toColorInt())
+        if (!hrTriggered) tvHasilBpm.alpha = 1.0f
+        if (!rrTriggered) tvHasilRpm.alpha = 1.0f
+
         perbaruiTeksStatusAlarm()
 
         if (!isAlarmActive) {
@@ -414,8 +523,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             tvStatus.text = String.format(
                 Locale.US,
                 "%s\n[ALARM SUDAH DI-MUTE]",
-                activeAlarmLabel,
-                muteSecondsRemaining
+                activeAlarmLabel
             )
             if (isRecording) {
                 btnStop.text = getString(R.string.btn_stop)
@@ -440,7 +548,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         muteSecondsRemaining = (ALARM_SILENCE_DURATION_MS / 1000L).toInt()
         perbaruiTeksStatusAlarm()
 
-        muteCountDownTimer = object : android.os.CountDownTimer(ALARM_SILENCE_DURATION_MS, 1000L) {
+        muteCountDownTimer = object : CountDownTimer(ALARM_SILENCE_DURATION_MS, 1000L) {
             override fun onTick(millisUntilFinished: Long) {
                 if (!isAlarmActive || !isAlarmSilenced) {
                     cancel()
@@ -499,6 +607,8 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
     private fun hentikanAlarm() {
         isAlarmActive = false
+        isHrAlarmActive = false
+        isRrAlarmActive = false
         isAlarmSilenced = false
         muteSecondsRemaining = 0
         muteCountDownTimer?.cancel()
@@ -506,6 +616,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         activeAlarmLabel = ""
         uiHandler.removeCallbacks(visualBlinkRunnable)
         tvHasilBpm.alpha = 1.0f
+        tvHasilRpm.alpha = 1.0f
         setStatusVerticalBias(STATUS_BIAS_NORMAL)
         if (isRecording) {
             btnStop.text = getString(R.string.btn_stop)
