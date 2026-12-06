@@ -55,16 +55,16 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         // Posisi vertikal tv_status
         private const val STATUS_BIAS_NORMAL = 0.16f
         private const val STATUS_BIAS_ALARM = 0.14f
-    }
 
-    // Kode warna UI valid (#RRGGBB)
-    private const val COLOR_PRIMARY_NAVY = "#131199"
-    private const val COLOR_BTN_ACTIVE_BG = "#5679BA"
-    private const val COLOR_BTN_ACTIVE_TEXT = "#FBFCD2"
-    private const val COLOR_BTN_DISABLED_BG = "#8FA8CE"
-    private const val COLOR_BTN_STOP_ACTIVE = "#8053A3"
-    private const val COLOR_ALERT_CRIMSON = "#CC005D"
-    private const val COLOR_WHITE = "#FFFFFF"
+        // Kode warna UI valid (#RRGGBB)
+        private const val COLOR_PRIMARY_NAVY = "#131199"
+        private const val COLOR_BTN_ACTIVE_BG = "#5679BA"
+        private const val COLOR_BTN_ACTIVE_TEXT = "#FBFCD2"
+        private const val COLOR_BTN_DISABLED_BG = "#8FA8CE"
+        private const val COLOR_BTN_STOP_ACTIVE = "#8053A3"
+        private const val COLOR_ALERT_CRIMSON = "#CC005D"
+        private const val COLOR_WHITE = "#FFFFFF"
+    }
 
     private lateinit var tvInstruksi: TextView
     private lateinit var tvStatus: TextView
