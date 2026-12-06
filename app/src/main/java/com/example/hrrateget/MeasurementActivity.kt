@@ -29,7 +29,7 @@ import kotlin.math.ceil
 class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
     companion object {
-        // Rentang penyesuaian batas alarm HR dewasa (ANSI/AAMI EC13:2002 Klausul 4.2.8.1 - 4.2.8.2)
+        // Rentang penyesuaian batas alarm HR dewasa (ANSI/AAMI EC13:2002 Klausul 4.2.8.1 & 4.2.8.2)
         private const val MIN_ALLOWED_LOW_LIMIT = 30
         private const val MAX_ALLOWED_LOW_LIMIT = 100
         private const val MIN_ALLOWED_HIGH_LIMIT = 100
@@ -49,21 +49,22 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         // Interval kedip visual IEC 60601-1-8 (Prioritas Tinggi vs Menengah)
         private const val HIGH_PRIORITY_BLINK_MS = 250L
         private const val MEDIUM_PRIORITY_BLINK_MS = 850L
+
         private const val ALARM_VOLUME = 0.65f
 
         // Posisi vertikal tv_status
         private const val STATUS_BIAS_NORMAL = 0.16f
         private const val STATUS_BIAS_ALARM = 0.14f
-
-        // Kode warna UI valid (#RRGGBB)
-        private const val COLOR_PRIMARY_NAVY = "#131199"
-        private const val COLOR_BTN_ACTIVE_BG = "#5679BA"
-        private const val COLOR_BTN_ACTIVE_TEXT = "#FBFCD2"
-        private const val COLOR_BTN_DISABLED_BG = "#8FA8CE"
-        private const val COLOR_BTN_STOP_ACTIVE = "#8053A3"
-        private const val COLOR_ALERT_CRIMSON = "#CC005D"
-        private const val COLOR_WHITE = "#FFFFFF"
     }
+
+    // Kode warna UI valid (#RRGGBB)
+    private const val COLOR_PRIMARY_NAVY = "#131199"
+    private const val COLOR_BTN_ACTIVE_BG = "#5679BA"
+    private const val COLOR_BTN_ACTIVE_TEXT = "#FBFCD2"
+    private const val COLOR_BTN_DISABLED_BG = "#8FA8CE"
+    private const val COLOR_BTN_STOP_ACTIVE = "#8053A3"
+    private const val COLOR_ALERT_CRIMSON = "#CC005D"
+    private const val COLOR_WHITE = "#FFFFFF"
 
     private lateinit var tvInstruksi: TextView
     private lateinit var tvStatus: TextView
@@ -97,7 +98,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
     private var isRecording = false
     private var startTimestampNs: Long = 0L
-    private var latestGyroY: Float = 0f
+    private var latestGyroy: Float = 0f
 
     private val signalProcessor = SignalProcessor(maxSamples = 3000)
     private var lastUpdateSec: Double = 0.0
@@ -106,7 +107,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
     private var lowHrAlarmLimit = 50
     private var highHrAlarmLimit = 120
 
-    // Batas alarm RR aktif (default 10 - 25 RPM)
+    // Batas alarm RR aktif (default 10 - 25 BrPM)
     private var lowRrAlarmLimit = 10
     private var highRrAlarmLimit = 25
 
@@ -134,6 +135,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             val alphaVal = if (blinkState) 1.0f else 0.35f
             tvHasilBpm.alpha = if (isHrAlarmActive) alphaVal else 1.0f
             tvHasilRpm.alpha = if (isRrAlarmActive) alphaVal else 1.0f
+
             val interval = if (isHighPriorityAlarm) {
                 HIGH_PRIORITY_BLINK_MS
             } else {
@@ -160,7 +162,6 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContentView(R.layout.activity_measurement)
-
         ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.main)) { v, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             v.setPadding(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom)
@@ -260,7 +261,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             signalProcessor.clear()
             startTimestampNs = 0L
             lastUpdateSec = 0.0
-            latestGyroY = 0f
+            latestGyroy = 0f
 
             tvInstruksi.visibility = View.VISIBLE
             setVitalVisibility(true)
@@ -318,7 +319,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             signalProcessor.clear()
             startTimestampNs = 0L
             lastUpdateSec = 0.0
-            latestGyroY = 0f
+            latestGyroy = 0f
             isRecording = true
 
             sensorManager.registerListener(this, accSensor, SensorManager.SENSOR_DELAY_GAME)
@@ -337,6 +338,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             tvHasilRpm.setTextColor(COLOR_PRIMARY_NAVY.toColorInt())
 
             setBtnRekamEnabled(false)
+
             btnStop.isEnabled = true
             btnStop.backgroundTintList =
                 ColorStateList.valueOf(COLOR_BTN_STOP_ACTIVE.toColorInt())
@@ -361,6 +363,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         }
 
         setBtnRekamEnabled(accelerometer != null)
+
         btnStop.isEnabled = false
         btnStop.backgroundTintList =
             ColorStateList.valueOf(COLOR_BTN_DISABLED_BG.toColorInt())
@@ -374,7 +377,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         when (event.sensor.type) {
             Sensor.TYPE_GYROSCOPE -> {
                 // Sumbu-Y (cranio-caudal) untuk Gyrocardiography (GCG)
-                latestGyroY = event.values[1]
+                latestGyroy = event.values[1]
             }
             Sensor.TYPE_ACCELEROMETER -> {
                 if (startTimestampNs == 0L) {
@@ -384,7 +387,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
                 val rawZ = event.values[2]
                 val rawY = event.values[1]
 
-                signalProcessor.addSample(elapsedSec, rawZ, rawY, latestGyroY)
+                signalProcessor.addSample(elapsedSec, rawZ, rawY, latestGyroy)
 
                 if (elapsedSec >= 5.0 && (elapsedSec - lastUpdateSec) >= 1.0) {
                     lastUpdateSec = elapsedSec
@@ -421,6 +424,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             tvStatus.text = getString(R.string.status_data_belum_diperoleh)
             tvStatus.setTextColor(COLOR_ALERT_CRIMSON.toColorInt())
             setVitalVisibility(false)
+
             if (result.durationSec < 4.0) {
                 Toast.makeText(
                     this,
@@ -459,17 +463,19 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
                 result.bpm?.toString() ?: getString(R.string.nilai_awal)
             SignalProcessor.RateStatus.BELOW_RANGE -> "<30"
             SignalProcessor.RateStatus.ABOVE_RANGE -> ">200"
-            SignalProcessor.RateStatus.INVALID -> getString(R.string.nilai_awal)
+            SignalProcessor.RateStatus.INVALID ->
+                getString(R.string.nilai_awal)
         }
         tvHasilBpm.text = bpmText
 
-        // Format RPM sesuai monitor dewasa (4 - 60 RPM & clamping out-of-range)
+        // Format BrPM sesuai monitor dewasa (4 - 60 BrPM & clamping out-of-range)
         val rpmText = when (result.rpmStatus) {
             SignalProcessor.RateStatus.NORMAL ->
                 result.rpm?.toString() ?: getString(R.string.nilai_awal)
             SignalProcessor.RateStatus.BELOW_RANGE -> "<4"
             SignalProcessor.RateStatus.ABOVE_RANGE -> ">60"
-            SignalProcessor.RateStatus.INVALID -> getString(R.string.nilai_awal)
+            SignalProcessor.RateStatus.INVALID ->
+                getString(R.string.nilai_awal)
         }
         tvHasilRpm.text = rpmText
 
@@ -526,7 +532,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             "VITAL_CALC",
             String.format(
                 Locale.US,
-                "Final=%b | Quality=%s | Durasi=%.1fs | BPM=%s (%d-%d) | RPM=%s (%d-%d) | Alarm=%b",
+                "Final=%b | Quality=%s | Durasi=%.1fs | BPM=%s (%d-%d) | BrPM=%s (%d-%d) | Alarm=%b",
                 isFinal,
                 result.quality,
                 result.durationSec,
@@ -661,8 +667,8 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
                 }
                 player.release()
             }
-            mediaPlayer = null
         }
+        mediaPlayer = null
     }
 
     private fun hentikanAlarm() {

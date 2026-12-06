@@ -5,19 +5,17 @@
     <string name="h_amp_r_rateget"><![CDATA[H&R RateGet]]></string>
     <string name="heart_and_respiratory_rate_n_measurement">Heart and Respiratory\nRate Measurement</string>
     <string name="start">Start</string>
-        <string name="instruksi_ukur">Posisikan tubuh agar berbaring\ntelentang,
-            lalu letakkan ponsel\nmendatar di atas dada.</string>
-        <string name="status_siap"> Status :\nSiap merekam!</string>
-        <string name="status_merekam">Status : \nSedang merekam&#8230;</string>
-        <string name="status_selesai">Status : \nPengukuran selesai!</string>
-        <string name="label_hr">HEART RATE (BPM)</string>
-        <string name="label_rr">RESPIRATORY RATE (RPM)</string>
-        <string name="nilai_awal">--</string>
-        <string name="btn_rekam">Mulai rekam</string>
-        <string name="btn_stop">Stop</string>
-        <string name="btn_reset">Reset</string>
+    <string name="instruksi_ukur">Posisikan tubuh agar berbaring\ntelentang,\nlalu letakkan ponsel\nmendatar di atas dada.</string>
+    <string name="status_siap">Status :\nSiap merekam!</string>
+    <string name="status_merekam">Status :\nSedang merekam&#8230;</string>
+    <string name="status_selesai">Status :\nPengukuran selesai!</string>
+    <string name="label_hr">HEART RATE (BPM)</string>
+    <string name="label_rr">RESPIRATORY RATE (BrPM)</string>
+    <string name="nilai_awal">--</string>
+    <string name="btn_rekam">Mulai rekam</string>
+    <string name="btn_stop">Stop</string>
+    <string name="btn_reset">Reset</string>
     <string name="status_artefak">GERAKAN BERLEBIH, MOHON DIAM SEJENAK</string>
     <string name="status_sinyal_lemah">SINYAL LEMAH / PONSEL BELUM DI DADA</string>
     <string name="status_data_belum_diperoleh">Data belum diperoleh.\nMohon lakukan pengukuran ulang.</string>
 </resources>
-
