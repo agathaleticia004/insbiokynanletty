@@ -24,6 +24,7 @@ import androidx.core.graphics.toColorInt
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -52,8 +53,13 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         private const val MEDIUM_PRIORITY_BLINK_MS = 850L
         private const val ALARM_VOLUME = 0.65f
 
-        // Panjang buffer median temporal (5 detik @ 1 Hz update -> menjaga alarm latency <= 10s)
+        // Laju cuplik target 100 Hz (10.000 us) dengan fallback otomatis sesuai kemampuan hardware HP Android
+        private const val SENSOR_SAMPLING_PERIOD_US = 10_000
+
+        // Buffer median temporal & batas lonjakan fisiologis per detik
         private const val DISPLAY_SMOOTHING_WINDOW = 5
+        private const val MAX_BPM_STEP_PER_SEC = 18
+        private const val MAX_RPM_STEP_PER_SEC = 6
 
         // Posisi vertikal tv_status
         private const val STATUS_BIAS_NORMAL = 0.16f
@@ -101,13 +107,17 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
     private var isRecording = false
     private var startTimestampNs: Long = 0L
+    private var latestGyroX: Float = 0f
     private var latestGyroY: Float = 0f
+    private var latestGyroZ: Float = 0f
     private val signalProcessor = SignalProcessor(maxSamples = 6000)
     private var lastUpdateSec: Double = 0.0
 
-    // Buffer riwayat median untuk menstabilkan tampilan angka agar tidak melonjak/drift sesaat
+    // Pelacak median & anti-glitch untuk stabilitas pembacaan seperti oksimeter
     private val recentBpmHistory = ArrayDeque<Int>()
     private val recentRpmHistory = ArrayDeque<Int>()
+    private var bpmOutlierStreak = 0
+    private var rpmOutlierStreak = 0
 
     // Batas alarm HR aktif (default 50 - 120 BPM)
     private var lowHrAlarmLimit = 50
@@ -164,12 +174,32 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
     private fun clearVitalHistory() {
         recentBpmHistory.clear()
         recentRpmHistory.clear()
+        bpmOutlierStreak = 0
+        rpmOutlierStreak = 0
     }
 
-    private fun updateAndGetSmoothedRate(history: ArrayDeque<Int>, newVal: Int?): Int? {
+    private fun updateAndGetSmoothedRate(
+        history: ArrayDeque<Int>,
+        newVal: Int?,
+        maxStep: Int,
+        isBpm: Boolean
+    ): Int? {
         if (newVal == null) {
             return if (history.isNotEmpty()) medianInt(history) else null
         }
+        if (history.isNotEmpty()) {
+            val currentMedian = medianInt(history)
+            if (abs(newVal - currentMedian) > maxStep) {
+                val streak = if (isBpm) ++bpmOutlierStreak else ++rpmOutlierStreak
+                if (streak < 2) {
+                    return currentMedian
+                }
+                // Jika perubahan bertahan 2 detik berturut-turut, reset riwayat agar alarm cepat merespons
+                history.clear()
+            }
+        }
+        if (isBpm) bpmOutlierStreak = 0 else rpmOutlierStreak = 0
+
         history.addLast(newVal)
         while (history.size > DISPLAY_SMOOTHING_WINDOW) {
             history.removeFirst()
@@ -292,7 +322,9 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             clearVitalHistory()
             startTimestampNs = 0L
             lastUpdateSec = 0.0
+            latestGyroX = 0f
             latestGyroY = 0f
+            latestGyroZ = 0f
 
             tvInstruksi.visibility = View.VISIBLE
             setVitalVisibility(true)
@@ -353,12 +385,14 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             clearVitalHistory()
             startTimestampNs = 0L
             lastUpdateSec = 0.0
+            latestGyroX = 0f
             latestGyroY = 0f
+            latestGyroZ = 0f
             isRecording = true
 
-            sensorManager.registerListener(this, accSensor, SensorManager.SENSOR_DELAY_GAME)
+            sensorManager.registerListener(this, accSensor, SENSOR_SAMPLING_PERIOD_US)
             gyroscope?.let { gyroSensor ->
-                sensorManager.registerListener(this, gyroSensor, SensorManager.SENSOR_DELAY_GAME)
+                sensorManager.registerListener(this, gyroSensor, SENSOR_SAMPLING_PERIOD_US)
             }
 
             tvInstruksi.visibility = View.VISIBLE
@@ -406,8 +440,9 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
         when (event.sensor.type) {
             Sensor.TYPE_GYROSCOPE -> {
-                // Sumbu-Y (cranio-caudal) untuk Gyrocardiography (GCG)
+                latestGyroX = event.values[0]
                 latestGyroY = event.values[1]
+                latestGyroZ = event.values[2]
             }
             Sensor.TYPE_ACCELEROMETER -> {
                 if (startTimestampNs == 0L) {
@@ -415,10 +450,19 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
                 }
 
                 val elapsedSec = (event.timestamp - startTimestampNs) / 1_000_000_000.0
-                val rawZ = event.values[2]
+                val rawX = event.values[0]
                 val rawY = event.values[1]
+                val rawZ = event.values[2]
 
-                signalProcessor.addSample(elapsedSec, rawZ, rawY, latestGyroY)
+                signalProcessor.addSample(
+                    timestampSec = elapsedSec,
+                    rawX = rawX,
+                    rawY = rawY,
+                    rawZ = rawZ,
+                    gyroX = latestGyroX,
+                    gyroY = latestGyroY,
+                    gyroZ = latestGyroZ
+                )
 
                 if (elapsedSec >= 4.0 && (elapsedSec - lastUpdateSec) >= 1.0) {
                     lastUpdateSec = elapsedSec
@@ -490,19 +534,30 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
         setVitalVisibility(true)
 
-        // Stabilisasi median 5 detik untuk mencegah lonjakan/drift sesaat
         val smoothedBpm = when (result.bpmStatus) {
-            SignalProcessor.RateStatus.NORMAL -> updateAndGetSmoothedRate(recentBpmHistory, result.bpm)
+            SignalProcessor.RateStatus.NORMAL -> updateAndGetSmoothedRate(
+                history = recentBpmHistory,
+                newVal = result.bpm,
+                maxStep = MAX_BPM_STEP_PER_SEC,
+                isBpm = true
+            )
             else -> {
                 recentBpmHistory.clear()
+                bpmOutlierStreak = 0
                 result.bpm
             }
         }
 
         val smoothedRpm = when (result.rpmStatus) {
-            SignalProcessor.RateStatus.NORMAL -> updateAndGetSmoothedRate(recentRpmHistory, result.rpm)
+            SignalProcessor.RateStatus.NORMAL -> updateAndGetSmoothedRate(
+                history = recentRpmHistory,
+                newVal = result.rpm,
+                maxStep = MAX_RPM_STEP_PER_SEC,
+                isBpm = false
+            )
             else -> {
                 recentRpmHistory.clear()
+                rpmOutlierStreak = 0
                 result.rpm
             }
         }
