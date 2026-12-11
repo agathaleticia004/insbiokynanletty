@@ -23,6 +23,9 @@ import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.graphics.toColorInt
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -110,8 +113,13 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
     private var latestGyroX: Float = 0f
     private var latestGyroY: Float = 0f
     private var latestGyroZ: Float = 0f
-    private val signalProcessor = SignalProcessor(maxSamples = 6000)
+    private val signalProcessor = SignalProcessor(maxSamples = 20000)
     private var lastUpdateSec: Double = 0.0
+
+    // Perekam data mentah (CSV) untuk validasi/penyetelan algoritma dengan alat acuan
+    private val rawLog = StringBuilder()
+    private var rawLogRows = 0
+    private val maxRawLogRows = 100 * 60 * 15            // ~15 menit @100 Hz
 
     // Pelacak median & anti-glitch untuk stabilitas pembacaan seperti oksimeter
     private val recentBpmHistory = ArrayDeque<Int>()
@@ -389,6 +397,10 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
             latestGyroY = 0f
             latestGyroZ = 0f
             isRecording = true
+            rawLog.setLength(0)
+            rawLogRows = 0
+            rawLog.append("# device=${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}\n")
+            rawLog.append("t_s,ax,ay,az,gx,gy,gz,hr_app,rr_app\n")
 
             sensorManager.registerListener(this, accSensor, SENSOR_SAMPLING_PERIOD_US)
             gyroscope?.let { gyroSensor ->
@@ -418,6 +430,7 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         if (isRecording) {
             sensorManager.unregisterListener(this)
             isRecording = false
+            simpanRekamanMentah()
         }
 
         if (selesai) {
@@ -433,6 +446,20 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
         btnStop.backgroundTintList = ColorStateList.valueOf(COLOR_BTN_DISABLED_BG.toColorInt())
         btnStop.setTextColor(COLOR_WHITE.toColorInt())
         btnStop.text = getString(R.string.btn_stop)
+    }
+
+    /** Simpan rekaman ke Android/data/<paket>/files/rekaman/ (tanpa izin penyimpanan tambahan). */
+    private fun simpanRekamanMentah() {
+        if (rawLogRows < 100) return
+        try {
+            val dir = File(getExternalFilesDir(null), "rekaman").apply { mkdirs() }
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val file = File(dir, "rekaman_$stamp.csv")
+            file.writeText(rawLog.toString())
+            Toast.makeText(this, "Data mentah disimpan: ${file.absolutePath}", Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            Log.e("MeasurementActivity", "Gagal menyimpan rekaman", e)
+        }
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
@@ -453,6 +480,16 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
                 val rawX = event.values[0]
                 val rawY = event.values[1]
                 val rawZ = event.values[2]
+
+                if (rawLogRows < maxRawLogRows) {
+                    rawLog.append(
+                        String.format(
+                            Locale.US, "%.4f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,,\n",
+                            elapsedSec, rawX, rawY, rawZ, latestGyroX, latestGyroY, latestGyroZ
+                        )
+                    )
+                    rawLogRows++
+                }
 
                 signalProcessor.addSample(
                     timestampSec = elapsedSec,
@@ -486,6 +523,16 @@ class MeasurementActivity : AppCompatActivity(), SensorEventListener {
 
     private fun perbaruiTampilanVital(isFinal: Boolean) {
         val result = signalProcessor.processWindow()
+        if (isRecording && rawLogRows < maxRawLogRows) {
+            // baris hasil algoritma (kolom sensor dikosongkan) agar bisa dibandingkan dengan alat acuan
+            rawLog.append(
+                String.format(
+                    Locale.US, "%.4f,,,,,,,%s,%s\n",
+                    lastUpdateSec,
+                    result.bpm?.toString() ?: "", result.rpm?.toString() ?: ""
+                )
+            )
+        }
 
         val isSinyalBermasalah =
             result.quality == SignalProcessor.SignalQuality.MOTION_ARTIFACT_OVERLOAD ||

@@ -10,7 +10,24 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlin.math.tan
 
-class SignalProcessor(private val maxSamples: Int = 6000) {
+/**
+ * Pemroses sinyal HR (seismokardiografi/giroskardiografi) & RR (akselerometer/giroskop)
+ * dari sensor internal smartphone yang diletakkan di dada.
+ *
+ * Revisi utama dibanding versi sebelumnya (sumber error tinggi):
+ *  1. Resampling 100 Hz (bukan 50 Hz) agar energi SCG 5-30 Hz tidak ter-alias/hilang.
+ *  2. Tidak lagi memakai ambang RMS absolut (sangat bergantung HP & berat ponsel) sebagai gerbang
+ *     validitas HR; diganti indeks periodisitas (puncak autokorelasi ternormalisasi).
+ *  3. Fusi multi-kanal: envelope energi dari sumbu normal-dada, 3 sumbu akselerometer, dan 3 sumbu
+ *     giroskop digabung pada domain autokorelasi dengan bobot = periodisitas masing-masing kanal.
+ *  4. Pemilihan periode dengan "subharmonic summation" di domain lag (r(T), r(2T), r(3T)) lalu
+ *     memilih lag terkecil yang skornya mendekati maksimum -> mencegah hasil 1/2x (2T) maupun 2x (S1-S2).
+ *  5. Pelacakan periode antar-update (tracking) + refinement IBI dari deteksi puncak.
+ *  6. RR dihitung dengan penghitungan siklus napas (advanced counting) pada jendela 30 detik,
+ *     bukan autokorelasi, agar tidak terkunci pada drift lambat (penyebab RR terbaca terlalu kecil).
+ *  7. Masa tenggang sebelum melaporkan asistol/apnea agar satu jendela gagal tidak memicu alarm palsu.
+ */
+class SignalProcessor(private val maxSamples: Int = 20000) {
 
     enum class SignalQuality {
         GOOD,
@@ -36,45 +53,58 @@ class SignalProcessor(private val maxSamples: Int = 6000) {
     )
 
     companion object {
-        // Frekuensi cuplik seragam hasil interpolasi linear (50 Hz)
-        private const val TARGET_SAMPLE_RATE_HZ = 50.0
-        private const val MAX_BUFFER_DURATION_SEC = 25.0
-
-        // Parameter kesesuaian ANSI/AAMI EC13:2002 & IEC 60601-2-27
-        private const val MIN_VALID_BPM = 30
-        private const val MAX_VALID_BPM = 200
-        private const val REFRACTORY_MAX_BPM = 185          // Periode refrakter ~0,324 detik
-        private const val BPM_SUBWINDOW_SEC = 8.0           // Window evaluasi <= 10 detik untuk Time to Alarm
-
-        // Parameter deteksi artefak gerakan, posisi dada, & kualitas sinyal adaptif
-        private const val MOTION_OVERLOAD_WINDOW_SEC = 2.5
-        private const val MOTION_OVERLOAD_THRESHOLD = 0.75  // m/s^2
-        private const val MOTION_HPF_CUTOFF_HZ = 0.5
-        private const val MIN_GRAVITY_MAG = 7.5             // m/s^2
-        private const val MAX_GRAVITY_MAG = 12.2            // m/s^2
-        private const val MIN_CHEST_NORMAL_RATIO = 0.65     // Toleran posisi telentang hingga bersandar ~49 deg
-        private const val MIN_HEART_SIGNAL_RMS = 0.0055     // m/s^2 (adaptif untuk ponsel berbobot berat)
-        private const val MIN_GCG_SIGNAL_RMS = 0.0012       // rad/s
-        private const val MIN_CARDIAC_POWER_RATIO = 0.04
-        private const val MAX_VALID_IBI_CV = 0.30
+        // Laju cuplik seragam hasil interpolasi (adaptif: 100 Hz bila sensor mampu >= 80 Hz)
+        private const val HIGH_SAMPLE_RATE_HZ = 100.0
+        private const val LOW_SAMPLE_RATE_HZ = 50.0
+        private const val MAX_BUFFER_DURATION_SEC = 32.0
         private const val MIN_WINDOW_DURATION_SEC = 4.0
 
-        // Parameter respirasi (acuan monitor dewasa IEC 60601-2-49 / IEC 80601-2-49)
-        private const val RPM_SUBWINDOW_SEC = 16.0
-        private const val MIN_RESP_DURATION_SEC = 8.0
+        // Rentang tampilan HR ANSI/AAMI EC13 (30-200 BPM)
+        private const val MIN_VALID_BPM = 30
+        private const val MAX_VALID_BPM = 200
+        private const val HR_SEARCH_MIN_BPM = 30.0
+        private const val HR_SEARCH_MAX_BPM = 200.0
+        private const val BPM_SUBWINDOW_SEC = 8.0             // jendela HR 8 detik -> waktu respons HR <= 10 detik (EC13)
+
+        // Deteksi artefak gerakan & orientasi
+        private const val MOTION_OVERLOAD_WINDOW_SEC = 2.5
+        private const val MOTION_OVERLOAD_THRESHOLD = 0.75    // m/s^2
+        private const val MOTION_HPF_CUTOFF_HZ = 0.5
+        // Setelah guncangan (mis. saat HP diletakkan di dada), data sebelum guncangan + margin
+        // pengendapan dibuang dari buffer agar tidak mencemari jendela RR 30 detik.
+        private const val POST_MOTION_SETTLE_SEC = 5.0
+        private const val MIN_GRAVITY_MAG = 7.5               // m/s^2
+        private const val MAX_GRAVITY_MAG = 12.2              // m/s^2
+        private const val MIN_CHEST_NORMAL_RATIO = 0.65
+
+        // Filter kanal jantung
+        private const val HEART_HPF_CUTOFF_HZ = 5.0           // buang napas & goyangan dada
+        private const val HEART_LPF_CUTOFF_HZ = 30.0          // dibatasi 0,4*fs
+        private const val HEART_ENVELOPE_LPF_HZ = 6.0         // envelope energi (S1/S2 tetap terpisah)
+        private const val MIN_HR_PERIODICITY = 0.22           // indeks periodisitas minimum
+        private const val MIN_GYRO_ACTIVITY = 1e-4            // rad/s; di bawah ini dianggap tanpa giroskop
+
+        // Respirasi (acuan monitor dewasa IEC 80601-2-49)
+        private const val RPM_SUBWINDOW_SEC = 30.0
+        private const val MIN_RESP_DURATION_SEC = 15.0        // minimal 15 detik sebelum RR ditampilkan (Romano et al., 2022)
         private const val MIN_VALID_RPM = 4
         private const val MAX_VALID_RPM = 60
-        private const val REFRACTORY_MAX_RPM = 42           // Mencegah detak jantung (>=1 Hz) terhitung sebagai napas
-        private const val MIN_RESP_SIGNAL_RMS = 0.0040      // m/s^2
-        private const val MIN_GRG_SIGNAL_RMS = 0.0009       // rad/s
-        private const val MAX_VALID_IBRI_CV = 0.35
+        private const val RESP_HPF_CUTOFF_HZ = 0.08
+        private const val RESP_LPF_CUTOFF_HZ = 1.0
+        private const val RESP_DECIMATED_RATE_HZ = 10.0
+        // Penghitungan napas "advanced counting" (Schafer & Kratky, 2008)
+        private const val RESP_COUNT_THRESHOLD_Q3 = 0.30      // ambang swing = 0,3 x kuartil-3 swing
+        private const val MIN_RESP_CYCLES = 2                  // minimal 2 siklus lengkap
+        private const val MAX_BREATH_INTERVAL_CV = 0.35        // tolak pola yang terlalu tidak teratur
+        private const val CHANNEL_AGREEMENT_FRAC = 0.12
 
-        // Frekuensi cutoff filter IIR Butterworth (Hz)
-        private const val HEART_HPF_CUTOFF_HZ = 4.0         // Meredam harmonik respirasi & goyangan dada
-        private const val HEART_LPF_CUTOFF_HZ = 20.0
-        private const val HEART_ENVELOPE_LPF_HZ = 2.2       // Menyatukan kompleks sistolik S1-S2 menjadi satu puncak
-        private const val RESP_HPF_CUTOFF_HZ = 0.10         // Menghilangkan drift baseline lambat (< 6 BrPM)
-        private const val RESP_LPF_CUTOFF_HZ = 0.72         // Meredam komponen detak jantung (>= 1,0 Hz)
+        // Pemilihan periode (subharmonic summation + tracking)
+        private const val SELECT_FRACTION = 0.80
+        private const val TRACK_FRACTION = 0.60
+        private const val TRACK_TOLERANCE = 0.15
+
+        // Jumlah update (~1 detik) gagal berturut-turut setelah terkunci sebelum lapor <30 / <4
+        private const val LOSS_GRACE_UPDATES = 3
     }
 
     private data class RawSample(
@@ -87,22 +117,30 @@ class SignalProcessor(private val maxSamples: Int = 6000) {
         val gyroZ: Double
     )
 
-    private data class RateEstimate(
-        val rate: Int?,
-        val status: RateStatus,
-        val confidence: Double
-    )
+    private data class PeriodEstimate(val lagSamples: Double, val periodicity: Double)
 
     private val samples = ArrayDeque<RawSample>()
 
-    // Flag penguncian sinyal untuk mencegah false alarm sebelum pola vital valid terkunci
+    // Status pelacakan antar-update
     private var hasLockedHeartSignal = false
     private var hasLockedRespSignal = false
+    private var lastBpm: Int? = null
+    private var lastRpm: Int? = null
+    private var heartMissCount = 0
+    private var respMissCount = 0
 
     fun clear() {
         samples.clear()
+        resetTracking()
+    }
+
+    private fun resetTracking() {
         hasLockedHeartSignal = false
         hasLockedRespSignal = false
+        lastBpm = null
+        lastRpm = null
+        heartMissCount = 0
+        respMissCount = 0
     }
 
     fun addSample(
@@ -114,15 +152,12 @@ class SignalProcessor(private val maxSamples: Int = 6000) {
         gyroY: Float = 0f,
         gyroZ: Float = 0f
     ) {
+        // Abaikan timestamp yang tidak monoton (bisa terjadi pada beberapa HAL sensor)
+        if (samples.isNotEmpty() && timestampSec <= samples.last().timestampSec) return
         samples.addLast(
             RawSample(
-                timestampSec = timestampSec,
-                rawX = rawX.toDouble(),
-                rawY = rawY.toDouble(),
-                rawZ = rawZ.toDouble(),
-                gyroX = gyroX.toDouble(),
-                gyroY = gyroY.toDouble(),
-                gyroZ = gyroZ.toDouble()
+                timestampSec, rawX.toDouble(), rawY.toDouble(), rawZ.toDouble(),
+                gyroX.toDouble(), gyroY.toDouble(), gyroZ.toDouble()
             )
         )
         while (samples.isNotEmpty() && (timestampSec - samples.first().timestampSec) > MAX_BUFFER_DURATION_SEC) {
@@ -138,334 +173,159 @@ class SignalProcessor(private val maxSamples: Int = 6000) {
         return (samples.last().timestampSec - samples.first().timestampSec).coerceAtLeast(0.0)
     }
 
+    private fun invalidResult(quality: SignalQuality, durationSec: Double) = ProcessResult(
+        quality = quality,
+        durationSec = durationSec,
+        bpm = null,
+        bpmStatus = RateStatus.INVALID,
+        rpm = null,
+        rpmStatus = RateStatus.INVALID
+    )
+
     fun processWindow(): ProcessResult {
         val durationSec = getWindowDuration()
         if (samples.size < 20 || durationSec < MIN_WINDOW_DURATION_SEC) {
-            return ProcessResult(
-                quality = SignalQuality.INSUFFICIENT_DATA,
-                durationSec = durationSec,
-                bpm = null,
-                bpmStatus = RateStatus.INVALID,
-                rpm = null,
-                rpmStatus = RateStatus.INVALID
-            )
+            return invalidResult(SignalQuality.INSUFFICIENT_DATA, durationSec)
         }
 
-        val rawTimes = DoubleArray(samples.size) { samples[it].timestampSec }
-        val rawX = DoubleArray(samples.size) { samples[it].rawX }
-        val rawY = DoubleArray(samples.size) { samples[it].rawY }
-        val rawZ = DoubleArray(samples.size) { samples[it].rawZ }
-        val rawGyroX = DoubleArray(samples.size) { samples[it].gyroX }
-        val rawGyroY = DoubleArray(samples.size) { samples[it].gyroY }
-        val rawGyroZ = DoubleArray(samples.size) { samples[it].gyroZ }
+        val n0 = samples.size
+        val rawTimes = DoubleArray(n0) { samples[it].timestampSec }
+        val rawX = DoubleArray(n0) { samples[it].rawX }
+        val rawY = DoubleArray(n0) { samples[it].rawY }
+        val rawZ = DoubleArray(n0) { samples[it].rawZ }
+        val rawGx = DoubleArray(n0) { samples[it].gyroX }
+        val rawGy = DoubleArray(n0) { samples[it].gyroY }
+        val rawGz = DoubleArray(n0) { samples[it].gyroZ }
 
-        // Resampling linear ke 50 Hz seragam agar stabil terhadap variasi sampling rate antar-HP Android
-        val fs = TARGET_SAMPLE_RATE_HZ
+        // Laju cuplik adaptif sesuai kemampuan sensor HP
+        val diffs = DoubleArray(n0 - 1) { rawTimes[it + 1] - rawTimes[it] }
+        val medianDt = medianOf(diffs)
+        val fs = if (medianDt > 0 && 1.0 / medianDt >= 80.0) HIGH_SAMPLE_RATE_HZ else LOW_SAMPLE_RATE_HZ
+
         val uniformLen = floor(durationSec * fs).toInt() + 1
-        if (uniformLen < 20) {
-            return ProcessResult(
-                quality = SignalQuality.INSUFFICIENT_DATA,
-                durationSec = durationSec,
-                bpm = null,
-                bpmStatus = RateStatus.INVALID,
-                rpm = null,
-                rpmStatus = RateStatus.INVALID
-            )
-        }
+        if (uniformLen < 20) return invalidResult(SignalQuality.INSUFFICIENT_DATA, durationSec)
 
         val t0 = rawTimes.first()
-        val times = DoubleArray(uniformLen) { idx -> t0 + idx / fs }
-        val xUniform = resampleUniform(rawTimes, rawX, times)
-        val yUniform = resampleUniform(rawTimes, rawY, times)
-        val zUniform = resampleUniform(rawTimes, rawZ, times)
-        val gxUniform = resampleUniform(rawTimes, rawGyroX, times)
-        val gyUniform = resampleUniform(rawTimes, rawGyroY, times)
-        val gzUniform = resampleUniform(rawTimes, rawGyroZ, times)
+        val times = DoubleArray(uniformLen) { t0 + it / fs }
+        val xU = resampleUniform(rawTimes, rawX, times)
+        val yU = resampleUniform(rawTimes, rawY, times)
+        val zU = resampleUniform(rawTimes, rawZ, times)
+        val gxU = resampleUniform(rawTimes, rawGx, times)
+        val gyU = resampleUniform(rawTimes, rawGy, times)
+        val gzU = resampleUniform(rawTimes, rawGz, times)
 
-        // Cek vektor gravitasi 3D & orientasi layar menghadap ke atas di dada
-        val xMean = xUniform.average()
-        val yMean = yUniform.average()
-        val zMean = zUniform.average()
-        val gMag = sqrt(xMean * xMean + yMean * yMean + zMean * zMean)
-
-        if (gMag < MIN_GRAVITY_MAG || gMag > MAX_GRAVITY_MAG || (abs(zMean) / gMag) < MIN_CHEST_NORMAL_RATIO) {
-            hasLockedHeartSignal = false
-            hasLockedRespSignal = false
-            return ProcessResult(
-                quality = SignalQuality.LOW_SIGNAL_OR_NO_CONTACT,
-                durationSec = durationSec,
-                bpm = null,
-                bpmStatus = RateStatus.INVALID,
-                rpm = null,
-                rpmStatus = RateStatus.INVALID
-            )
+        // 1. Artefak gerakan kasar (dicek pada SELURUH buffer, sebelum cek orientasi)
+        val dynX = filtFilt(xU, fs, MOTION_HPF_CUTOFF_HZ, highPass = true)
+        val dynY = filtFilt(yU, fs, MOTION_HPF_CUTOFF_HZ, highPass = true)
+        val dynZ = filtFilt(zU, fs, MOTION_HPF_CUTOFF_HZ, highPass = true)
+        var lastArtifactIdx = -1
+        for (i in uniformLen - 1 downTo 0) {
+            val mag = sqrt(dynX[i] * dynX[i] + dynY[i] * dynY[i] + dynZ[i] * dynZ[i])
+            if (mag > MOTION_OVERLOAD_THRESHOLD) { lastArtifactIdx = i; break }
+        }
+        if (lastArtifactIdx >= 0) {
+            val artifactTime = times[lastArtifactIdx]
+            if (times[uniformLen - 1] - artifactTime <= MOTION_OVERLOAD_WINDOW_SEC) {
+                // guncangan masih berlangsung
+                resetTracking()
+                return invalidResult(SignalQuality.MOTION_ARTIFACT_OVERLOAD, durationSec)
+            }
+            // guncangan sudah lewat: buang data lama yang tercemar lalu proses ulang
+            val cutTime = artifactTime + POST_MOTION_SETTLE_SEC
+            val before = samples.size
+            while (samples.isNotEmpty() && samples.first().timestampSec < cutTime) samples.removeFirst()
+            resetTracking()
+            if (samples.size < before) return processWindow()
         }
 
-        // Hilangkan komponen DC awal (gravitasi statis & bias giroskop)
-        val gxMean = gxUniform.average()
-        val gyMean = gyUniform.average()
-        val gzMean = gzUniform.average()
+        // 2. Cek vektor gravitasi & posisi layar menghadap atas di dada
+        val xMean = xU.average()
+        val yMean = yU.average()
+        val zMean = zU.average()
+        val gMag = sqrt(xMean * xMean + yMean * yMean + zMean * zMean)
+        if (gMag < MIN_GRAVITY_MAG || gMag > MAX_GRAVITY_MAG || (abs(zMean) / gMag) < MIN_CHEST_NORMAL_RATIO) {
+            resetTracking()
+            return invalidResult(SignalQuality.LOW_SIGNAL_OR_NO_CONTACT, durationSec)
+        }
 
-        val xCentered = DoubleArray(uniformLen) { xUniform[it] - xMean }
-        val yCentered = DoubleArray(uniformLen) { yUniform[it] - yMean }
-        val zCentered = DoubleArray(uniformLen) { zUniform[it] - zMean }
-        val gxCentered = DoubleArray(uniformLen) { gxUniform[it] - gxMean }
-        val gyCentered = DoubleArray(uniformLen) { gyUniform[it] - gyMean }
-        val gzCentered = DoubleArray(uniformLen) { gzUniform[it] - gzMean }
+        val xC = DoubleArray(uniformLen) { xU[it] - xMean }
+        val yC = DoubleArray(uniformLen) { yU[it] - yMean }
+        val zC = DoubleArray(uniformLen) { zU[it] - zMean }
+        val gxMean = gxU.average()
+        val gyMean = gyU.average()
+        val gzMean = gzU.average()
+        val gxC = DoubleArray(uniformLen) { gxU[it] - gxMean }
+        val gyC = DoubleArray(uniformLen) { gyU[it] - gyMean }
+        val gzC = DoubleArray(uniformLen) { gzU[it] - gzMean }
 
-        // Proyeksi 3D ke vektor normal gravitasi (dorso-ventral dada) agar kebal kemiringan posisi tubuh
         val ux = xMean / gMag
         val uy = yMean / gMag
         val uz = zMean / gMag
-        val chestNormalCentered = DoubleArray(uniformLen) { i ->
-            xCentered[i] * ux + yCentered[i] * uy + zCentered[i] * uz
-        }
+        val chestNormal = DoubleArray(uniformLen) { xC[it] * ux + yC[it] * uy + zC[it] * uz }
 
-        // 1. Deteksi artefak gerakan kasar 3-sumbu pada 2,5 detik terakhir
-        val dynX = applyZeroPhaseButterworth2ndOrder(xCentered, fs, MOTION_HPF_CUTOFF_HZ, highPass = true)
-        val dynY = applyZeroPhaseButterworth2ndOrder(yCentered, fs, MOTION_HPF_CUTOFF_HZ, highPass = true)
-        val dynZ = applyZeroPhaseButterworth2ndOrder(zCentered, fs, MOTION_HPF_CUTOFF_HZ, highPass = true)
-        val motionSamples = min(uniformLen, (MOTION_OVERLOAD_WINDOW_SEC * fs).roundToInt())
-        val motionStartIdx = (uniformLen - motionSamples).coerceAtLeast(0)
-        for (i in motionStartIdx until uniformLen) {
-            val mag = sqrt(dynX[i] * dynX[i] + dynY[i] * dynY[i] + dynZ[i] * dynZ[i])
-            if (mag > MOTION_OVERLOAD_THRESHOLD) {
-                hasLockedHeartSignal = false
-                hasLockedRespSignal = false
-                return ProcessResult(
-                    quality = SignalQuality.MOTION_ARTIFACT_OVERLOAD,
-                    durationSec = durationSec,
-                    bpm = null,
-                    bpmStatus = RateStatus.INVALID,
-                    rpm = null,
-                    rpmStatus = RateStatus.INVALID
-                )
-            }
-        }
+        val hasGyro = computeRms(gxC) + computeRms(gyC) + computeRms(gzC) > MIN_GYRO_ACTIVITY
 
-        // 2. Kanal Jantung:
-        //    Kanal A: SCG Normal-Gravitasi (dorso-ventral 3D)
-        val bpmSamples = min(uniformLen, (BPM_SUBWINDOW_SEC * fs).roundToInt())
-        val bpmStartIdx = (uniformLen - bpmSamples).coerceAtLeast(0)
-        val timeSubBpm = times.copyOfRange(bpmStartIdx, uniformLen)
-
-        val scgHp = applyZeroPhaseButterworth2ndOrder(chestNormalCentered, fs, HEART_HPF_CUTOFF_HZ, highPass = true)
-        val scgFiltered = applyZeroPhaseButterworth2ndOrder(scgHp, fs, HEART_LPF_CUTOFF_HZ, highPass = false)
-        val scgSub = scgFiltered.copyOfRange(bpmStartIdx, uniformLen)
-        val broadSub = chestNormalCentered.copyOfRange(bpmStartIdx, uniformLen)
-
-        val rmsScg = computeRms(scgSub)
-        val rmsBroad = computeRms(broadSub)
-        val scgPowerRatio = if (rmsBroad > 1e-9) (rmsScg / rmsBroad) else 0.0
-        val scgValid = rmsScg >= MIN_HEART_SIGNAL_RMS && scgPowerRatio >= MIN_CARDIAC_POWER_RATIO
-        val scgEst = if (scgValid) {
-            computeHeartRateFromWaveform(scgSub, timeSubBpm, fs, MIN_HEART_SIGNAL_RMS)
-        } else {
-            RateEstimate(null, RateStatus.INVALID, 0.0)
-        }
-
-        //    Kanal B: GCG 3-Sumbu (jika giroskop tersedia) ATAU SCG-3D Magnitude (fallback HP tanpa giroskop)
-        val rmsGyroTotal = computeRms(gxCentered.copyOfRange(bpmStartIdx, uniformLen)) +
-                computeRms(gyCentered.copyOfRange(bpmStartIdx, uniformLen)) +
-                computeRms(gzCentered.copyOfRange(bpmStartIdx, uniformLen))
-
-        var auxValid = false
-        var auxEst = RateEstimate(null, RateStatus.INVALID, 0.0)
-
-        if (rmsGyroTotal > 1e-4) {
-            val gcgX = applyZeroPhaseButterworth2ndOrder(
-                applyZeroPhaseButterworth2ndOrder(gxCentered, fs, HEART_HPF_CUTOFF_HZ, highPass = true),
-                fs, HEART_LPF_CUTOFF_HZ, highPass = false
-            )
-            val gcgY = applyZeroPhaseButterworth2ndOrder(
-                applyZeroPhaseButterworth2ndOrder(gyCentered, fs, HEART_HPF_CUTOFF_HZ, highPass = true),
-                fs, HEART_LPF_CUTOFF_HZ, highPass = false
-            )
-            val gcgZ = applyZeroPhaseButterworth2ndOrder(
-                applyZeroPhaseButterworth2ndOrder(gzCentered, fs, HEART_HPF_CUTOFF_HZ, highPass = true),
-                fs, HEART_LPF_CUTOFF_HZ, highPass = false
-            )
-            val gcgMagSub = DoubleArray(uniformLen - bpmStartIdx) { idx ->
-                val k = bpmStartIdx + idx
-                sqrt(gcgX[k] * gcgX[k] + gcgY[k] * gcgY[k] + gcgZ[k] * gcgZ[k])
-            }
-            val rmsGcg = computeRms(gcgMagSub)
-            if (rmsGcg >= MIN_GCG_SIGNAL_RMS) {
-                auxValid = true
-                auxEst = computeHeartRateFromEnvelope(gcgMagSub, timeSubBpm, fs, MIN_GCG_SIGNAL_RMS)
-            }
-        } else {
-            // Fallback lintas-perangkat untuk ponsel Android tanpa giroskop: 3D SCG Magnitude
-            val scgX = applyZeroPhaseButterworth2ndOrder(
-                applyZeroPhaseButterworth2ndOrder(xCentered, fs, HEART_HPF_CUTOFF_HZ, highPass = true),
-                fs, HEART_LPF_CUTOFF_HZ, highPass = false
-            )
-            val scgY = applyZeroPhaseButterworth2ndOrder(
-                applyZeroPhaseButterworth2ndOrder(yCentered, fs, HEART_HPF_CUTOFF_HZ, highPass = true),
-                fs, HEART_LPF_CUTOFF_HZ, highPass = false
-            )
-            val scg3dMagSub = DoubleArray(uniformLen - bpmStartIdx) { idx ->
-                val k = bpmStartIdx + idx
-                sqrt(scgX[k] * scgX[k] + scgY[k] * scgY[k] + scgFiltered[k] * scgFiltered[k])
-            }
-            val rms3d = computeRms(scg3dMagSub)
-            if (rms3d >= MIN_HEART_SIGNAL_RMS) {
-                auxValid = true
-                auxEst = computeHeartRateFromEnvelope(scg3dMagSub, timeSubBpm, fs, MIN_HEART_SIGNAL_RMS)
-            }
-        }
-
-        val hrContactOk = scgValid || auxValid
+        // 3. Detak jantung
+        val rawBpm = estimateHeartRate(fs, uniformLen, chestNormal, xC, yC, zC, gxC, gyC, gzC, hasGyro)
         val bpm: Int?
         val bpmStatus: RateStatus
-        if (!hrContactOk) {
-            hasLockedHeartSignal = false
+        if (rawBpm != null) {
+            hasLockedHeartSignal = true
+            heartMissCount = 0
+            lastBpm = rawBpm
+            bpm = rawBpm
+            bpmStatus = classify(rawBpm, MIN_VALID_BPM, MAX_VALID_BPM)
+        } else if (hasLockedHeartSignal) {
+            heartMissCount++
+            if (heartMissCount <= LOSS_GRACE_UPDATES && lastBpm != null) {
+                bpm = lastBpm                       // tahan nilai terakhir sebentar
+                bpmStatus = classify(lastBpm!!, MIN_VALID_BPM, MAX_VALID_BPM)
+            } else {
+                bpm = 0                             // sinyal hilang setelah terkunci -> kemungkinan asistol
+                bpmStatus = RateStatus.BELOW_RANGE
+                lastBpm = null
+            }
+        } else {
             bpm = null
             bpmStatus = RateStatus.INVALID
-        } else {
-            val selectedHr = when {
-                auxEst.rate != null && scgEst.rate != null -> {
-                    if (abs(auxEst.rate - scgEst.rate) <= 10) {
-                        val avgRate = ((auxEst.rate + scgEst.rate) / 2.0).roundToInt()
-                        RateEstimate(avgRate, classifyBpm(avgRate), max(auxEst.confidence, scgEst.confidence))
-                    } else if (auxEst.confidence >= scgEst.confidence) {
-                        auxEst
-                    } else {
-                        scgEst
-                    }
-                }
-                auxEst.rate != null -> auxEst
-                scgEst.rate != null -> scgEst
-                else -> RateEstimate(null, RateStatus.INVALID, 0.0)
-            }
-
-            if (selectedHr.rate != null && selectedHr.status != RateStatus.INVALID) {
-                hasLockedHeartSignal = true
-                bpm = selectedHr.rate
-                bpmStatus = selectedHr.status
-            } else if (hasLockedHeartSignal) {
-                bpm = 0
-                bpmStatus = RateStatus.BELOW_RANGE
-            } else {
-                bpm = null
-                bpmStatus = RateStatus.INVALID
-            }
         }
 
-        // 3. Kanal Respirasi: PCA 3-Sumbu Akselerometer (ARG) + Validasi Silang PCA Giroskop (GRG)
-        val rpmSamples = min(uniformLen, (RPM_SUBWINDOW_SEC * fs).roundToInt())
-        val rpmStartIdx = (uniformLen - rpmSamples).coerceAtLeast(0)
-        val timeSubRpm = times.copyOfRange(rpmStartIdx, uniformLen)
-        val respDuration = timeSubRpm.last() - timeSubRpm.first()
-
-        val rrContactOk: Boolean
+        // 4. Respirasi
+        val rpmStartIdx = (uniformLen - (RPM_SUBWINDOW_SEC * fs).roundToInt()).coerceAtLeast(0)
+        val respDuration = times[uniformLen - 1] - times[rpmStartIdx]
         val rpm: Int?
         val rpmStatus: RateStatus
         if (respDuration < MIN_RESP_DURATION_SEC) {
-            rrContactOk = true
             rpm = null
             rpmStatus = RateStatus.INVALID
         } else {
-            val respX = applyZeroPhaseButterworth2ndOrder(
-                applyZeroPhaseButterworth2ndOrder(xCentered, fs, RESP_HPF_CUTOFF_HZ, highPass = true),
-                fs, RESP_LPF_CUTOFF_HZ, highPass = false
-            ).copyOfRange(rpmStartIdx, uniformLen)
-            val respY = applyZeroPhaseButterworth2ndOrder(
-                applyZeroPhaseButterworth2ndOrder(yCentered, fs, RESP_HPF_CUTOFF_HZ, highPass = true),
-                fs, RESP_LPF_CUTOFF_HZ, highPass = false
-            ).copyOfRange(rpmStartIdx, uniformLen)
-            val respZ = applyZeroPhaseButterworth2ndOrder(
-                applyZeroPhaseButterworth2ndOrder(zCentered, fs, RESP_HPF_CUTOFF_HZ, highPass = true),
-                fs, RESP_LPF_CUTOFF_HZ, highPass = false
-            ).copyOfRange(rpmStartIdx, uniformLen)
-
-            val respPcaSub = extractPrincipalComponent3D(respX, respY, respZ)
-            val rmsArg = computeRms(respPcaSub)
-
-            var grgPcaSub: DoubleArray? = null
-            var rmsGrg = 0.0
-            if (rmsGyroTotal > 1e-4) {
-                val grgX = applyZeroPhaseButterworth2ndOrder(
-                    applyZeroPhaseButterworth2ndOrder(gxCentered, fs, RESP_HPF_CUTOFF_HZ, highPass = true),
-                    fs, RESP_LPF_CUTOFF_HZ, highPass = false
-                ).copyOfRange(rpmStartIdx, uniformLen)
-                val grgY = applyZeroPhaseButterworth2ndOrder(
-                    applyZeroPhaseButterworth2ndOrder(gyCentered, fs, RESP_HPF_CUTOFF_HZ, highPass = true),
-                    fs, RESP_LPF_CUTOFF_HZ, highPass = false
-                ).copyOfRange(rpmStartIdx, uniformLen)
-                val grgZ = applyZeroPhaseButterworth2ndOrder(
-                    applyZeroPhaseButterworth2ndOrder(gzCentered, fs, RESP_HPF_CUTOFF_HZ, highPass = true),
-                    fs, RESP_LPF_CUTOFF_HZ, highPass = false
-                ).copyOfRange(rpmStartIdx, uniformLen)
-
-                grgPcaSub = extractPrincipalComponent3D(grgX, grgY, grgZ)
-                rmsGrg = computeRms(grgPcaSub)
-            }
-
-            val argSignalOk = rmsArg >= MIN_RESP_SIGNAL_RMS
-            val grgSignalOk = grgPcaSub != null && rmsGrg >= MIN_GRG_SIGNAL_RMS
-
-            if (!argSignalOk && !grgSignalOk) {
-                if (hasLockedRespSignal) {
-                    rrContactOk = true
+            val rawRpm = estimateRespirationRate(fs, rpmStartIdx, xC, yC, zC, gxC, gyC, gzC, hasGyro)
+            if (rawRpm != null) {
+                hasLockedRespSignal = true
+                respMissCount = 0
+                lastRpm = rawRpm
+                rpm = rawRpm
+                rpmStatus = classify(rawRpm, MIN_VALID_RPM, MAX_VALID_RPM)
+            } else if (hasLockedRespSignal) {
+                respMissCount++
+                if (respMissCount <= LOSS_GRACE_UPDATES && lastRpm != null) {
+                    rpm = lastRpm
+                    rpmStatus = classify(lastRpm!!, MIN_VALID_RPM, MAX_VALID_RPM)
+                } else {
                     rpm = 0
                     rpmStatus = RateStatus.BELOW_RANGE
-                } else {
-                    rrContactOk = false
-                    rpm = null
-                    rpmStatus = RateStatus.INVALID
+                    lastRpm = null
                 }
             } else {
-                rrContactOk = true
-                val argEst = if (argSignalOk) {
-                    computeRespirationRate(respPcaSub, timeSubRpm, fs, rmsArg)
-                } else {
-                    RateEstimate(null, RateStatus.INVALID, 0.0)
-                }
-                val grgEst = if (grgSignalOk && grgPcaSub != null) {
-                    computeRespirationRate(grgPcaSub, timeSubRpm, fs, rmsGrg)
-                } else {
-                    RateEstimate(null, RateStatus.INVALID, 0.0)
-                }
-
-                val selectedRr = when {
-                    argEst.rate != null && grgEst.rate != null -> {
-                        if (abs(argEst.rate - grgEst.rate) <= 3) {
-                            val avgRpm = ((argEst.rate + grgEst.rate) / 2.0).roundToInt()
-                            RateEstimate(avgRpm, classifyRpm(avgRpm), max(argEst.confidence, grgEst.confidence))
-                        } else if (argEst.confidence >= grgEst.confidence) {
-                            argEst
-                        } else {
-                            grgEst
-                        }
-                    }
-                    argEst.rate != null -> argEst
-                    else -> grgEst
-                }
-
-                if (selectedRr.rate != null && selectedRr.status != RateStatus.INVALID) {
-                    hasLockedRespSignal = true
-                    rpm = selectedRr.rate
-                    rpmStatus = selectedRr.status
-                } else if (hasLockedRespSignal) {
-                    rpm = 0
-                    rpmStatus = RateStatus.BELOW_RANGE
-                } else {
-                    rpm = null
-                    rpmStatus = RateStatus.INVALID
-                }
+                rpm = null
+                rpmStatus = RateStatus.INVALID
             }
         }
 
-        if (!hrContactOk && !rrContactOk) {
-            return ProcessResult(
-                quality = SignalQuality.LOW_SIGNAL_OR_NO_CONTACT,
-                durationSec = durationSec,
-                bpm = null,
-                bpmStatus = RateStatus.INVALID,
-                rpm = null,
-                rpmStatus = RateStatus.INVALID
-            )
+        val hrMissing = bpmStatus == RateStatus.INVALID
+        val rrMissing = rpmStatus == RateStatus.INVALID
+        if (hrMissing && rrMissing && respDuration >= MIN_RESP_DURATION_SEC) {
+            return invalidResult(SignalQuality.LOW_SIGNAL_OR_NO_CONTACT, durationSec)
         }
 
         return ProcessResult(
@@ -478,88 +338,378 @@ class SignalProcessor(private val maxSamples: Int = 6000) {
         )
     }
 
-    /**
-     * Ekstraksi Komponen Utama Pertama (PC1) dari sinyal 3-sumbu menggunakan Power Iteration.
-     * Menjamin sumbu napas maksimum tetap tertangkap meskipun ponsel berotasi pada permukaan dada.
-     */
-    private fun extractPrincipalComponent3D(
-        sx: DoubleArray,
-        sy: DoubleArray,
-        sz: DoubleArray
-    ): DoubleArray {
-        val n = sx.size
-        if (n == 0) return DoubleArray(0)
+    // ------------------------------------------------------------------------------------------
+    // Estimasi HR: envelope energi multi-kanal -> ACF tergabung -> subharmonic summation
+    // ------------------------------------------------------------------------------------------
+    private fun estimateHeartRate(
+        fs: Double,
+        uniformLen: Int,
+        chestNormal: DoubleArray,
+        xC: DoubleArray, yC: DoubleArray, zC: DoubleArray,
+        gxC: DoubleArray, gyC: DoubleArray, gzC: DoubleArray,
+        hasGyro: Boolean
+    ): Int? {
+        val startIdx = (uniformLen - (BPM_SUBWINDOW_SEC * fs).roundToInt()).coerceAtLeast(0)
+        val n = uniformLen - startIdx
+        if (n < (2.0 * fs).toInt()) return null
+        val lpf = min(HEART_LPF_CUTOFF_HZ, 0.4 * fs)
 
-        var c00 = 0.0
-        var c01 = 0.0
-        var c02 = 0.0
-        var c11 = 0.0
-        var c12 = 0.0
-        var c22 = 0.0
-
-        for (i in 0 until n) {
-            val x = sx[i]
-            val y = sy[i]
-            val z = sz[i]
-            c00 += x * x
-            c01 += x * y
-            c02 += x * z
-            c11 += y * y
-            c12 += y * z
-            c22 += z * z
+        val channels = mutableListOf(chestNormal, xC, yC, zC)
+        if (hasGyro) {
+            channels.add(gxC); channels.add(gyC); channels.add(gzC)
         }
 
-        var vx = 0.33
-        var vy = 0.67
-        var vz = 0.67
-        for (iter in 0 until 12) {
+        val maxLag = (0.66 * n).toInt()
+        val minLag = floor(fs * 60.0 / HR_SEARCH_MAX_BPM).toInt()
+        val maxSearchLag = min(maxLag - 1, ceil(fs * 60.0 / HR_SEARCH_MIN_BPM).toInt())
+        if (maxSearchLag <= minLag + 2) return null
+
+        val fusedAcf = DoubleArray(maxLag + 1)
+        val fusedEnv = DoubleArray(n)
+        var weightSum = 0.0
+        for (ch in channels) {
+            // filter dijalankan pada seluruh buffer agar transien tepi tidak masuk jendela HR
+            val bp = filtFilt(filtFilt(ch, fs, HEART_HPF_CUTOFF_HZ, true), fs, lpf, false)
+            val energy = DoubleArray(n) { val v = bp[startIdx + it]; v * v }
+            val env = filtFilt(energy, fs, HEART_ENVELOPE_LPF_HZ, false)
+            val scale = medianOf(env) + 1e-12
+            for (i in env.indices) env[i] /= scale
+            val acf = normalizedAcf(env, maxLag)
+            var peak = 0.0
+            for (lag in minLag..maxSearchLag) if (acf[lag] > peak) peak = acf[lag]
+            val w = peak * peak
+            if (w <= 0.0) continue
+            weightSum += w
+            for (i in fusedAcf.indices) fusedAcf[i] += w * acf[i]
+            for (i in fusedEnv.indices) fusedEnv[i] += w * env[i]
+        }
+        if (weightSum <= 0.0) return null
+        for (i in fusedAcf.indices) fusedAcf[i] /= weightSum
+        for (i in fusedEnv.indices) fusedEnv[i] /= weightSum
+
+        val prevLag = lastBpm?.takeIf { it > 0 }?.let { fs * 60.0 / it }
+        val est = periodFromAcf(fusedAcf, fs, HR_SEARCH_MIN_BPM, HR_SEARCH_MAX_BPM, maxLag, prevLag) ?: return null
+        if (est.periodicity < MIN_HR_PERIODICITY) return null
+
+        val refined = refinePeriodByPeaks(fusedEnv, est.lagSamples)
+        val period = if (refined != null) 0.5 * (est.lagSamples + refined) else est.lagSamples
+        return (60.0 * fs / period).roundToInt()
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Estimasi RR: PCA akselerometer (ARG) + PCA giroskop (GRG) -> decimation 10 Hz ->
+    // penghitungan siklus napas (advanced counting) pada tiap kanal -> fusi.
+    //
+    // Mengapa tidak lagi memakai autokorelasi: pada data nyata, napas tidak teratur
+    // (variasi interval 10-25 %) dan ada drift lambat akibat pergeseran posisi tubuh/jaringan.
+    // ACF lalu terkunci pada komponen lambat tsb sehingga RR terbaca jauh lebih kecil (4-7 BrPM).
+    // Penghitungan puncak-lembah dengan ambang hysteresis adaptif tetap menghitung setiap napas
+    // meskipun baseline bergeser.
+    // ------------------------------------------------------------------------------------------
+    private data class BreathCount(val rpm: Double, val cycles: Int, val cv: Double, val isArg: Boolean = true)
+
+    private fun estimateRespirationRate(
+        fs: Double,
+        startIdx: Int,
+        xC: DoubleArray, yC: DoubleArray, zC: DoubleArray,
+        gxC: DoubleArray, gyC: DoubleArray, gzC: DoubleArray,
+        hasGyro: Boolean
+    ): Int? {
+        val decim = max(1, (fs / RESP_DECIMATED_RATE_HZ).roundToInt())
+        val fsR = fs / decim
+
+        fun respBand(sig: DoubleArray): DoubleArray {
+            val f = filtFilt(filtFilt(sig, fs, RESP_HPF_CUTOFF_HZ, true), fs, RESP_LPF_CUTOFF_HZ, false)
+            val len = (f.size - startIdx + decim - 1) / decim
+            return DoubleArray(len) { f[startIdx + it * decim] }
+        }
+
+        val signals = mutableListOf<DoubleArray>()
+        signals.add(extractPrincipalComponent3D(respBand(xC), respBand(yC), respBand(zC)))
+        if (hasGyro) {
+            signals.add(extractPrincipalComponent3D(respBand(gxC), respBand(gyC), respBand(gzC)))
+        }
+
+        val estimates = signals.mapIndexedNotNull { i, sig -> countBreaths(sig, fsR)?.copy(isArg = i == 0) }
+            .filter { it.cycles >= MIN_RESP_CYCLES && it.cv <= MAX_BREATH_INTERVAL_CV }
+        if (estimates.isEmpty()) return null
+
+        // Prioritas kanal ARG (PPV deteksi napas lebih tinggi daripada GRG, Cinotti et al. 2025);
+        // GRG dipakai bila ARG tidak valid, dan dirata-rata bila kedua kanal sepakat.
+        val arg = estimates.firstOrNull { it.isArg }
+        val grg = estimates.firstOrNull { !it.isArg }
+        val rate = when {
+            arg != null && grg != null &&
+                    abs(arg.rpm - grg.rpm) <= max(2.0, CHANNEL_AGREEMENT_FRAC * arg.rpm) -> 0.5 * (arg.rpm + grg.rpm)
+            arg != null -> arg.rpm
+            else -> grg!!.rpm
+        }
+        return rate.roundToInt()
+    }
+
+    /**
+     * "Advanced counting" (Schafer & Kratky, Ann Biomed Eng 2008):
+     * 1) cari semua maksimum & minimum lokal (dibuat selang-seling),
+     * 2) ambang = 0,3 x kuartil-3 dari selisih vertikal ekstrem berurutan,
+     * 3) hapus berulang pasangan ekstrem dengan selisih terkecil di bawah ambang,
+     * 4) satu siklus napas = jarak antar-maksimum berurutan.
+     */
+    private fun countBreaths(raw: DoubleArray, fsR: Double): BreathCount? {
+        if (raw.size < 5) return null
+        val s = detrendQuadratic(raw)   // langkah "detrend" Count-adv: buang sisa tren pengendapan HP
+        val idx = mutableListOf<Int>()
+        val type = mutableListOf<Int>()        // +1 = maksimum, -1 = minimum
+
+        fun pushExtremum(i: Int, t: Int) {
+            if (type.isNotEmpty() && type.last() == t) {
+                val j = idx.last()
+                if ((t == 1 && s[i] > s[j]) || (t == -1 && s[i] < s[j])) idx[idx.lastIndex] = i
+            } else {
+                idx.add(i); type.add(t)
+            }
+        }
+
+        for (i in 1 until s.size - 1) {
+            val d0 = s[i] - s[i - 1]
+            val d1 = s[i + 1] - s[i]
+            if (d0 > 0 && d1 <= 0) pushExtremum(i, 1)
+            else if (d0 < 0 && d1 >= 0) pushExtremum(i, -1)
+        }
+        if (idx.size < 4) return null
+
+        val swings0 = DoubleArray(idx.size - 1) { abs(s[idx[it + 1]] - s[idx[it]]) }
+        val threshold = RESP_COUNT_THRESHOLD_Q3 * percentileOf(swings0, 0.75)
+
+        while (idx.size >= 4) {
+            var kMin = 0
+            var minSwing = Double.POSITIVE_INFINITY
+            for (k in 0 until idx.size - 1) {
+                val sw = abs(s[idx[k + 1]] - s[idx[k]])
+                if (sw < minSwing) { minSwing = sw; kMin = k }
+            }
+            if (minSwing >= threshold) break
+            // hapus pasangan ekstrem kecil lalu gabungkan ekstrem bertipe sama yang kini bersebelahan
+            idx.removeAt(kMin); type.removeAt(kMin)
+            idx.removeAt(kMin); type.removeAt(kMin)
+            var k = 1
+            while (k < idx.size) {
+                if (type[k] == type[k - 1]) {
+                    val keepLater = if (type[k] == 1) s[idx[k]] > s[idx[k - 1]] else s[idx[k]] < s[idx[k - 1]]
+                    if (keepLater) { idx.removeAt(k - 1); type.removeAt(k - 1) } else { idx.removeAt(k); type.removeAt(k) }
+                } else {
+                    k++
+                }
+            }
+        }
+
+        val maxima = idx.filterIndexed { i, _ -> type[i] == 1 }
+        if (maxima.size < 3) return null
+        val intervals = DoubleArray(maxima.size - 1) { (maxima[it + 1] - maxima[it]) / fsR }
+        val mean = intervals.average()
+        if (mean <= 0.0) return null
+        var ss = 0.0
+        for (v in intervals) ss += (v - mean) * (v - mean)
+        val cv = sqrt(ss / intervals.size) / mean
+        return BreathCount(60.0 / mean, intervals.size, cv)
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Utilitas estimasi periode
+    // ------------------------------------------------------------------------------------------
+
+    /** Autokorelasi ternormalisasi (unbiased), r[0] = 1. */
+    private fun normalizedAcf(signal: DoubleArray, maxLag: Int): DoubleArray {
+        val n = signal.size
+        val out = DoubleArray(maxLag + 1)
+        if (n < 4) return out
+        val mean = signal.average()
+        val c = DoubleArray(n) { signal[it] - mean }
+        var r0 = 0.0
+        for (v in c) r0 += v * v
+        if (r0 <= 1e-18) return out
+        val lagLimit = min(maxLag, n - 1)
+        for (lag in 0..lagLimit) {
+            var s = 0.0
+            for (i in 0 until n - lag) s += c[i] * c[i + lag]
+            out[lag] = (s / r0) * n.toDouble() / (n - lag).toDouble()
+        }
+        return out
+    }
+
+    private fun localMaxNear(r: DoubleArray, center: Double, tol: Double): Double {
+        val lo = max(1, floor(center - tol).toInt())
+        val hi = min(r.size - 2, ceil(center + tol).toInt())
+        if (hi < lo) return Double.NaN
+        var m = Double.NEGATIVE_INFINITY
+        for (i in lo..hi) if (r[i] > m) m = r[i]
+        return m
+    }
+
+    /**
+     * Subharmonic summation di domain lag: skor(lag) = rata-rata r(k*lag), k = 1..3.
+     * Periode sebenarnya T memiliki r(T), r(2T), r(3T) tinggi; kandidat T/2 (interval S1-S2)
+     * gagal di r(1,5T); kandidat 2T/3T disingkirkan dengan memilih lag terkecil yang skornya
+     * >= SELECT_FRACTION x skor terbaik. Bila ada estimasi sebelumnya, kandidat di dekatnya
+     * diprioritaskan (tracking) selama skornya >= TRACK_FRACTION x skor terbaik.
+     */
+    private fun periodFromAcf(
+        r: DoubleArray,
+        fs: Double,
+        minRate: Double,
+        maxRate: Double,
+        maxUsableLag: Int,
+        prevLag: Double?
+    ): PeriodEstimate? {
+        val minLag = max(2, floor(fs * 60.0 / maxRate).toInt())
+        val maxLag = min(r.size - 2, ceil(fs * 60.0 / minRate).toInt())
+        if (maxLag <= minLag + 2) return null
+
+        val lags = mutableListOf<Int>()
+        val scores = mutableListOf<Double>()
+        var best = Double.NEGATIVE_INFINITY
+        for (lag in minLag..maxLag) {
+            if (!(r[lag] > 0 && r[lag] >= r[lag - 1] && r[lag] >= r[lag + 1])) continue
+            var sum = r[lag]
+            var cnt = 1
+            for (k in 2..3) {
+                if (k * lag > maxUsableLag) break
+                val v = localMaxNear(r, (k * lag).toDouble(), max(1.0, 0.06 * k * lag))
+                if (!v.isNaN()) { sum += v; cnt++ }
+            }
+            val score = sum / cnt
+            lags.add(lag); scores.add(score)
+            if (score > best) best = score
+        }
+        if (lags.isEmpty() || best <= 0.0) return null
+
+        var chosen = -1
+        if (prevLag != null) {
+            var bestNear = Double.NEGATIVE_INFINITY
+            for (i in lags.indices) {
+                if (abs(lags[i] - prevLag) <= TRACK_TOLERANCE * prevLag &&
+                    scores[i] >= TRACK_FRACTION * best && scores[i] > bestNear
+                ) {
+                    bestNear = scores[i]; chosen = i
+                }
+            }
+        }
+        if (chosen < 0) {
+            for (i in lags.indices) {               // lags sudah terurut naik
+                if (scores[i] >= SELECT_FRACTION * best) { chosen = i; break }
+            }
+        }
+        if (chosen < 0) return null
+
+        val lag = lags[chosen]
+        val p = r[lag - 1]
+        val c = r[lag]
+        val nx = r[lag + 1]
+        val d = p - 2.0 * c + nx
+        val delta = if (abs(d) > 1e-12) (0.5 * (p - nx) / d).coerceIn(-0.5, 0.5) else 0.0
+        return PeriodEstimate(lag + delta, r[lag])
+    }
+
+    /** Deteksi puncak dengan periode refrakter 0,6*T; kembalikan rata-rata IBI bila konsisten. */
+    private fun refinePeriodByPeaks(env: DoubleArray, lag: Double): Double? {
+        val minDist = (0.6 * lag).toInt().coerceAtLeast(1)
+        val thr = percentileOf(env, 0.60)
+        val peaks = mutableListOf<Int>()
+        var i = 1
+        while (i < env.size - 1) {
+            if (env[i] > thr && env[i] >= env[i - 1] && env[i] > env[i + 1]) {
+                val end = min(env.size, i + minDist)
+                var j = i
+                for (k in i until end) if (env[k] > env[j]) j = k
+                if (peaks.isNotEmpty() && j - peaks.last() < minDist) {
+                    if (env[j] > env[peaks.last()]) peaks[peaks.lastIndex] = j
+                } else {
+                    peaks.add(j)
+                }
+                i = j + 1
+            } else {
+                i++
+            }
+        }
+        if (peaks.size < 3) return null
+        val ibi = DoubleArray(peaks.size - 1) { (peaks[it + 1] - peaks[it]).toDouble() }
+        val med = medianOf(ibi)
+        if (abs(med - lag) > 0.12 * lag) return null
+        val good = ibi.filter { abs(it - med) < 0.2 * med }
+        return if (good.size >= 2) good.average() else null
+    }
+
+    /** Kurangi tren polinomial orde-2 (least squares) dari sinyal. */
+    private fun detrendQuadratic(y: DoubleArray): DoubleArray {
+        val n = y.size
+        if (n < 3) return y.copyOf()
+        // x dinormalisasi ke [-1, 1] untuk kestabilan numerik
+        var s0 = 0.0; var s1 = 0.0; var s2 = 0.0; var s3 = 0.0; var s4 = 0.0
+        var t0 = 0.0; var t1 = 0.0; var t2 = 0.0
+        for (i in 0 until n) {
+            val x = 2.0 * i / (n - 1) - 1.0
+            val x2 = x * x
+            s0 += 1.0; s1 += x; s2 += x2; s3 += x2 * x; s4 += x2 * x2
+            t0 += y[i]; t1 += x * y[i]; t2 += x2 * y[i]
+        }
+        // selesaikan [s0 s1 s2; s1 s2 s3; s2 s3 s4] c = [t0 t1 t2] dengan aturan Cramer
+        fun det(a: Double, b: Double, c: Double, d: Double, e: Double, f: Double, g: Double, h: Double, k: Double) =
+            a * (e * k - f * h) - b * (d * k - f * g) + c * (d * h - e * g)
+        val dd = det(s0, s1, s2, s1, s2, s3, s2, s3, s4)
+        if (abs(dd) < 1e-12) return y.copyOf()
+        val c0 = det(t0, s1, s2, t1, s2, s3, t2, s3, s4) / dd
+        val c1 = det(s0, t0, s2, s1, t1, s3, s2, t2, s4) / dd
+        val c2 = det(s0, s1, t0, s1, s2, t1, s2, s3, t2) / dd
+        return DoubleArray(n) { i ->
+            val x = 2.0 * i / (n - 1) - 1.0
+            y[i] - (c0 + c1 * x + c2 * x * x)
+        }
+    }
+
+    /** PC1 sinyal 3-sumbu via power iteration (sumbu gerak napas dominan). */
+    private fun extractPrincipalComponent3D(sx: DoubleArray, sy: DoubleArray, sz: DoubleArray): DoubleArray {
+        val n = sx.size
+        if (n == 0) return DoubleArray(0)
+        var c00 = 0.0; var c01 = 0.0; var c02 = 0.0
+        var c11 = 0.0; var c12 = 0.0; var c22 = 0.0
+        for (i in 0 until n) {
+            val x = sx[i]; val y = sy[i]; val z = sz[i]
+            c00 += x * x; c01 += x * y; c02 += x * z
+            c11 += y * y; c12 += y * z; c22 += z * z
+        }
+        var vx = 0.33; var vy = 0.67; var vz = 0.67
+        repeat(20) {
             val nx = c00 * vx + c01 * vy + c02 * vz
             val ny = c01 * vx + c11 * vy + c12 * vz
             val nz = c02 * vx + c12 * vy + c22 * vz
             val norm = sqrt(nx * nx + ny * ny + nz * nz)
-            if (norm <= 1e-12) break
-            vx = nx / norm
-            vy = ny / norm
-            vz = nz / norm
+            if (norm <= 1e-15) return@repeat
+            vx = nx / norm; vy = ny / norm; vz = nz / norm
         }
-
-        return DoubleArray(n) { i -> sx[i] * vx + sy[i] * vy + sz[i] * vz }
+        return DoubleArray(n) { sx[it] * vx + sy[it] * vy + sz[it] * vz }
     }
 
-    private fun classifyBpm(rawBpm: Int): RateStatus = when {
-        rawBpm < MIN_VALID_BPM -> RateStatus.BELOW_RANGE
-        rawBpm > MAX_VALID_BPM -> RateStatus.ABOVE_RANGE
+    private fun classify(rate: Int, minValid: Int, maxValid: Int): RateStatus = when {
+        rate < minValid -> RateStatus.BELOW_RANGE
+        rate > maxValid -> RateStatus.ABOVE_RANGE
         else -> RateStatus.NORMAL
     }
 
-    private fun classifyRpm(rawRpm: Int): RateStatus = when {
-        rawRpm < MIN_VALID_RPM -> RateStatus.BELOW_RANGE
-        rawRpm > MAX_VALID_RPM -> RateStatus.ABOVE_RANGE
-        else -> RateStatus.NORMAL
-    }
-
-    private fun resampleUniform(
-        rawTimes: DoubleArray,
-        rawValues: DoubleArray,
-        targetTimes: DoubleArray
-    ): DoubleArray {
+    // ------------------------------------------------------------------------------------------
+    // Utilitas umum
+    // ------------------------------------------------------------------------------------------
+    private fun resampleUniform(rawTimes: DoubleArray, rawValues: DoubleArray, targetTimes: DoubleArray): DoubleArray {
         val result = DoubleArray(targetTimes.size)
-        var srcIdx = 0
-        val maxSrcIdx = rawTimes.lastIndex
-
+        var src = 0
+        val maxSrc = rawTimes.lastIndex
         for (i in targetTimes.indices) {
             val t = targetTimes[i]
-            while (srcIdx < maxSrcIdx - 1 && rawTimes[srcIdx + 1] < t) {
-                srcIdx++
-            }
-            val t0 = rawTimes[srcIdx]
-            val t1 = rawTimes[srcIdx + 1]
-            val dt = t1 - t0
-            result[i] = if (dt <= 1e-9) {
-                rawValues[srcIdx]
-            } else {
-                val alpha = ((t - t0) / dt).coerceIn(0.0, 1.0)
-                rawValues[srcIdx] + alpha * (rawValues[srcIdx + 1] - rawValues[srcIdx])
+            while (src < maxSrc - 1 && rawTimes[src + 1] < t) src++
+            val ta = rawTimes[src]
+            val tb = rawTimes[src + 1]
+            val dt = tb - ta
+            result[i] = if (dt <= 1e-9) rawValues[src] else {
+                val a = ((t - ta) / dt).coerceIn(0.0, 1.0)
+                rawValues[src] + a * (rawValues[src + 1] - rawValues[src])
             }
         }
         return result
@@ -568,363 +718,70 @@ class SignalProcessor(private val maxSamples: Int = 6000) {
     private fun computeRms(signal: DoubleArray): Double {
         if (signal.isEmpty()) return 0.0
         val mean = signal.average()
-        var sumSq = 0.0
-        for (v in signal) {
-            val d = v - mean
-            sumSq += d * d
-        }
-        return sqrt(sumSq / signal.size)
+        var s = 0.0
+        for (v in signal) { val d = v - mean; s += d * d }
+        return sqrt(s / signal.size)
     }
 
-    private fun computeCoefficientOfVariation(values: List<Double>): Double {
-        if (values.size < 2) return 0.0
-        val mean = values.average()
-        if (mean <= 1e-9) return Double.POSITIVE_INFINITY
-        var sumSq = 0.0
-        for (v in values) {
-            val d = v - mean
-            sumSq += d * d
-        }
-        val sd = sqrt(sumSq / values.size)
-        return sd / mean
+    private fun medianOf(values: DoubleArray): Double = percentileOf(values, 0.5)
+
+    private fun percentileOf(values: DoubleArray, q: Double): Double {
+        if (values.isEmpty()) return 0.0
+        val sorted = values.sortedArray()
+        val pos = q * (sorted.size - 1)
+        val lo = floor(pos).toInt()
+        val hi = min(sorted.size - 1, lo + 1)
+        return sorted[lo] + (pos - lo) * (sorted[hi] - sorted[lo])
     }
 
-    /**
-     * Estimasi periode fundamental menggunakan Harmonic-Corrected Autocorrelation.
-     * Menolak sub-harmonik (2T) maupun puncak ganda sistolik-diastolik (T/2)
-     * sehingga hasil tidak bergeser 2x atau 0.5x di berbagai tipe HP Android.
-     */
-    private fun estimateRateViaAutocorrelation(
-        signal: DoubleArray,
-        fs: Double,
-        minRate: Double,
-        maxRate: Double,
-        minCorrelation: Double
-    ): Pair<Double?, Double> {
-        val n = signal.size
-        if (n < 20) return Pair(null, 0.0)
-
-        val minLag = floor(fs * 60.0 / maxRate).toInt().coerceAtLeast(2)
-        val maxLag = min((n * 0.70).toInt(), ceil(fs * 60.0 / minRate).toInt())
-        if (maxLag <= minLag + 2) return Pair(null, 0.0)
-
-        val mean = signal.average()
-        val centered = DoubleArray(n) { signal[it] - mean }
-        val acf = DoubleArray(maxLag + 1)
-
-        var globalMaxR = -1.0
-        for (lag in minLag..maxLag) {
-            val count = n - lag
-            var dot = 0.0
-            var energyA = 0.0
-            var energyB = 0.0
-            for (i in 0 until count) {
-                val a = centered[i]
-                val b = centered[i + lag]
-                dot += a * b
-                energyA += a * a
-                energyB += b * b
-            }
-            val denom = sqrt(energyA * energyB)
-            val r = if (denom > 1e-12) (dot / denom) else 0.0
-            acf[lag] = r
-            if (r > globalMaxR) globalMaxR = r
-        }
-
-        if (globalMaxR < minCorrelation) return Pair(null, globalMaxR.coerceAtLeast(0.0))
-
-        // Kumpulkan semua kandidat puncak lokal ACF di atas ambang korelasi
-        val candidateThreshold = max(minCorrelation, 0.78 * globalMaxR)
-        val candidates = mutableListOf<Int>()
-        for (lag in (minLag + 1) until maxLag) {
-            if (acf[lag] >= candidateThreshold && acf[lag] >= acf[lag - 1] && acf[lag] >= acf[lag + 1]) {
-                candidates.add(lag)
-            }
-        }
-
-        if (candidates.isEmpty()) return Pair(null, globalMaxR)
-
-        var selectedLag = candidates.first()
-
-        // Koreksi harmonik ganda (jika 2*selectedLag memiliki korelasi jauh lebih kuat, berarti selectedLag adalah S1-S2)
-        val doubleLag = selectedLag * 2
-        if (doubleLag < maxLag) {
-            var bestDoubleLag = doubleLag
-            for (offset in -2..2) {
-                val idx = doubleLag + offset
-                if (idx in (minLag + 1) until maxLag && acf[idx] > acf[bestDoubleLag]) {
-                    bestDoubleLag = idx
-                }
-            }
-            if (acf[bestDoubleLag] > acf[selectedLag] + 0.06) {
-                selectedLag = bestDoubleLag
-            }
-        }
-
-        // Interpolasi parabolik pada puncak ACF terpilih untuk resolusi sub-sampel
-        val prev = acf[selectedLag - 1]
-        val curr = acf[selectedLag]
-        val next = acf[selectedLag + 1]
-        val denom = prev - 2.0 * curr + next
-        val delta = if (abs(denom) > 1e-9) (0.5 * (prev - next) / denom).coerceIn(-0.5, 0.5) else 0.0
-        val refinedLag = selectedLag + delta
-
-        val rate = 60.0 * fs / refinedLag
-        return Pair(rate, acf[selectedLag])
-    }
-
-    private fun computeHeartRateFromWaveform(
-        cardiacSub: DoubleArray,
-        timeSub: DoubleArray,
-        fs: Double,
-        minSignalRms: Double
-    ): RateEstimate {
-        val squaredEnergy = DoubleArray(cardiacSub.size) { cardiacSub[it] * cardiacSub[it] }
-        return computeHeartRateFromEnvelope(squaredEnergy, timeSub, fs, minSignalRms)
-    }
-
-    private fun computeHeartRateFromEnvelope(
-        rawEnergy: DoubleArray,
-        timeSub: DoubleArray,
-        fs: Double,
-        minSignalRms: Double
-    ): RateEstimate {
-        val envelope = applyZeroPhaseButterworth2ndOrder(
-            rawEnergy,
-            fs,
-            HEART_ENVELOPE_LPF_HZ,
-            highPass = false
-        )
-
-        // 1. Estimasi utama via Harmonic-Corrected Autocorrelation
-        val (acfBpmRaw, acfConf) = estimateRateViaAutocorrelation(
-            signal = envelope,
-            fs = fs,
-            minRate = MIN_VALID_BPM.toDouble(),
-            maxRate = REFRACTORY_MAX_BPM.toDouble(),
-            minCorrelation = 0.26
-        )
-
-        // 2. Estimasi pembanding via Peak-Prominence IBI
-        val meanEnv = envelope.average()
-        val stdEnv = computeRms(envelope)
-        val minEnergyFloor = minSignalRms * minSignalRms * 0.25
-        val threshold = meanEnv + max(0.55 * stdEnv, minEnergyFloor)
-        val minProminence = 0.40 * stdEnv
-        val minPeakDistanceSec = 60.0 / REFRACTORY_MAX_BPM
-
-        val peakTimes = mutableListOf<Double>()
-        var lastPeakIdx = 0
-        for (i in 1 until envelope.size - 1) {
-            val prev = envelope[i - 1]
-            val curr = envelope[i]
-            val next = envelope[i + 1]
-
-            if (curr > threshold && curr >= prev && curr > next) {
-                var valleyMin = curr
-                for (j in lastPeakIdx until i) {
-                    if (envelope[j] < valleyMin) valleyMin = envelope[j]
-                }
-                if ((curr - valleyMin) >= minProminence) {
-                    val t = timeSub[i]
-                    if (peakTimes.isEmpty() || (t - peakTimes.last()) >= minPeakDistanceSec) {
-                        peakTimes.add(t)
-                    }
-                }
-                lastPeakIdx = i
-            }
-        }
-
-        val intervals = mutableListOf<Double>()
-        for (i in 1 until peakTimes.size) {
-            val dt = peakTimes[i] - peakTimes[i - 1]
-            if (dt >= minPeakDistanceSec) {
-                intervals.add(dt)
-            }
-        }
-
-        val peakCv = if (intervals.size >= 2) computeCoefficientOfVariation(intervals) else Double.POSITIVE_INFINITY
-        val peakBpmRaw = if (intervals.size >= 2 && peakCv <= MAX_VALID_IBI_CV) {
-            60.0 / median(intervals)
-        } else {
-            null
-        }
-
-        val finalBpm = when {
-            acfBpmRaw != null && peakBpmRaw != null -> {
-                if (abs(acfBpmRaw - peakBpmRaw) <= 10.0) {
-                    (0.65 * acfBpmRaw + 0.35 * peakBpmRaw).roundToInt()
-                } else {
-                    acfBpmRaw.roundToInt()
-                }
-            }
-            acfBpmRaw != null -> acfBpmRaw.roundToInt()
-            peakBpmRaw != null -> peakBpmRaw.roundToInt()
-            else -> return RateEstimate(null, RateStatus.INVALID, 0.0)
-        }
-
-        val confidence = if (acfConf > 0.0) acfConf else (1.0 - peakCv).coerceIn(0.1, 0.8)
-        return RateEstimate(finalBpm, classifyBpm(finalBpm), confidence)
-    }
-
-    private fun computeRespirationRate(
-        respSub: DoubleArray,
-        timeSub: DoubleArray,
-        fs: Double,
-        rmsResp: Double
-    ): RateEstimate {
-        // 1. Estimasi utama via Harmonic-Corrected Autocorrelation pada band respirasi 0.10 - 0.72 Hz
-        val (acfRpmRaw, acfConf) = estimateRateViaAutocorrelation(
-            signal = respSub,
-            fs = fs,
-            minRate = MIN_VALID_RPM.toDouble(),
-            maxRate = REFRACTORY_MAX_RPM.toDouble(),
-            minCorrelation = 0.28
-        )
-
-        // 2. Estimasi pembanding via Peak-Prominence IBRI
-        val meanY = respSub.average()
-        val threshold = meanY + 0.45 * rmsResp
-        val minProminence = 0.45 * rmsResp
-        val minBreathDistanceSec = 60.0 / REFRACTORY_MAX_RPM
-        val breathTimes = mutableListOf<Double>()
-
-        var lastPeakIdx = 0
-        for (i in 1 until respSub.size - 1) {
-            val prev = respSub[i - 1]
-            val curr = respSub[i]
-            val next = respSub[i + 1]
-
-            if (curr > threshold && curr >= prev && curr > next) {
-                var valleyMin = curr
-                for (j in lastPeakIdx until i) {
-                    if (respSub[j] < valleyMin) valleyMin = respSub[j]
-                }
-                if ((curr - valleyMin) >= minProminence) {
-                    val t = timeSub[i]
-                    if (breathTimes.isEmpty() || (t - breathTimes.last()) >= minBreathDistanceSec) {
-                        breathTimes.add(t)
-                    }
-                }
-                lastPeakIdx = i
-            }
-        }
-
-        val intervals = mutableListOf<Double>()
-        for (i in 1 until breathTimes.size) {
-            val dt = breathTimes[i] - breathTimes[i - 1]
-            if (dt >= minBreathDistanceSec) {
-                intervals.add(dt)
-            }
-        }
-
-        val ibriCv = if (intervals.size >= 2) computeCoefficientOfVariation(intervals) else Double.POSITIVE_INFINITY
-        val peakRpmRaw = if (intervals.size >= 2 && ibriCv <= MAX_VALID_IBRI_CV) {
-            60.0 / median(intervals)
-        } else {
-            null
-        }
-
-        val finalRpm = when {
-            acfRpmRaw != null && peakRpmRaw != null -> {
-                if (abs(acfRpmRaw - peakRpmRaw) <= 4.0) {
-                    (0.65 * acfRpmRaw + 0.35 * peakRpmRaw).roundToInt()
-                } else {
-                    acfRpmRaw.roundToInt()
-                }
-            }
-            acfRpmRaw != null -> acfRpmRaw.roundToInt()
-            peakRpmRaw != null -> peakRpmRaw.roundToInt()
-            else -> return RateEstimate(null, RateStatus.INVALID, 0.0)
-        }
-
-        val confidence = if (acfConf > 0.0) acfConf else (1.0 - ibriCv).coerceIn(0.1, 0.8)
-        return RateEstimate(finalRpm, classifyRpm(finalRpm), confidence)
-    }
-
-    private fun median(values: List<Double>): Double {
-        val sorted = values.sorted()
-        val mid = sorted.size / 2
-        return if (sorted.size % 2 == 0) {
-            (sorted[mid - 1] + sorted[mid]) / 2.0
-        } else {
-            sorted[mid]
-        }
-    }
-
-    private fun applyZeroPhaseButterworth2ndOrder(
-        input: DoubleArray,
-        fs: Double,
-        cutoffHz: Double,
-        highPass: Boolean
-    ): DoubleArray {
+    /** Butterworth orde-2 zero-phase (forward-backward) dengan odd-reflection padding. */
+    private fun filtFilt(input: DoubleArray, fs: Double, cutoffHz: Double, highPass: Boolean): DoubleArray {
         if (input.size < 4) return input.copyOf()
-        val padLen = minOf(input.size - 1, (3.0 * fs).roundToInt().coerceAtLeast(4))
+        val padLen = min(input.size - 1, (3.0 * fs).roundToInt().coerceAtLeast(4))
         val padded = DoubleArray(input.size + 2 * padLen)
-
-        val firstVal = input[0]
-        for (i in 0 until padLen) {
-            padded[i] = 2.0 * firstVal - input[padLen - i]
-        }
-        for (i in input.indices) {
-            padded[padLen + i] = input[i]
-        }
-        val lastVal = input.last()
+        val first = input[0]
+        for (i in 0 until padLen) padded[i] = 2.0 * first - input[padLen - i]
+        for (i in input.indices) padded[padLen + i] = input[i]
+        val last = input.last()
         val lastIdx = input.lastIndex
-        for (i in 0 until padLen) {
-            padded[padLen + input.size + i] = 2.0 * lastVal - input[lastIdx - 1 - i]
-        }
+        for (i in 0 until padLen) padded[padLen + input.size + i] = 2.0 * last - input[lastIdx - 1 - i]
 
-        val forward = runButterworth2ndOrder(padded, fs, cutoffHz, highPass)
-        forward.reverse()
-        val backward = runButterworth2ndOrder(forward, fs, cutoffHz, highPass)
-        backward.reverse()
-
-        return backward.copyOfRange(padLen, padLen + input.size)
+        val fwd = biquad(padded, fs, cutoffHz, highPass)
+        fwd.reverse()
+        val bwd = biquad(fwd, fs, cutoffHz, highPass)
+        bwd.reverse()
+        return bwd.copyOfRange(padLen, padLen + input.size)
     }
 
-    private fun runButterworth2ndOrder(
-        input: DoubleArray,
-        fs: Double,
-        cutoffHz: Double,
-        highPass: Boolean
-    ): DoubleArray {
-        val output = DoubleArray(input.size)
-        if (input.isEmpty()) return output
-
-        val safeCutoff = cutoffHz.coerceIn(0.05, 0.45 * fs)
-        val k = tan(PI * safeCutoff / fs)
-        val q = 0.7071067811865476 // 1 / sqrt(2)
+    private fun biquad(input: DoubleArray, fs: Double, cutoffHz: Double, highPass: Boolean): DoubleArray {
+        val out = DoubleArray(input.size)
+        if (input.isEmpty()) return out
+        val fc = cutoffHz.coerceIn(0.01, 0.45 * fs)
+        val k = tan(PI * fc / fs)
+        val q = 0.7071067811865476
         val k2 = k * k
         val norm = 1.0 / (1.0 + k / q + k2)
-
         val b0: Double
         val b1: Double
         val b2: Double
         if (highPass) {
-            b0 = norm
-            b1 = -2.0 * norm
-            b2 = norm
+            b0 = norm; b1 = -2.0 * norm; b2 = norm
         } else {
-            b0 = k2 * norm
-            b1 = 2.0 * b0
-            b2 = b0
+            b0 = k2 * norm; b1 = 2.0 * b0; b2 = b0
         }
         val a1 = 2.0 * (k2 - 1.0) * norm
         val a2 = (1.0 - k / q + k2) * norm
-
         val x0 = input[0]
         val y0 = if (highPass) 0.0 else x0
         var z2 = b2 * x0 - a2 * y0
         var z1 = b1 * x0 - a1 * y0 + z2
-
         for (i in input.indices) {
             val x = input[i]
             val y = b0 * x + z1
             z1 = b1 * x - a1 * y + z2
             z2 = b2 * x - a2 * y
-            output[i] = y
+            out[i] = y
         }
-        return output
+        return out
     }
 }
